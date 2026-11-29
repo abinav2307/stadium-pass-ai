@@ -6,3 +6,11 @@ __pycache__/
 runs/
 *.ply
 *.spz
+work/
+shoot/
+renders/
+*.mp4
+*.MP4
+*.mov
+*.MOV
+*.wav

@@ -1,7 +1,7 @@
 [project]
 name = "stadium-pass-agent"
-version = "0.1.0"
-description = "Seat-mapping agent for the Stadium Pass AI demo"
+version = "0.2.0"
+description = "Seat-mapping agent and multi-camera capture pipeline for the Stadium Pass AI demo"
 requires-python = ">=3.11"
 dependencies = [
   "anthropic>=0.40",
@@ -12,6 +12,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+render = ["torch>=2.1", "gsplat>=1.4"]  # GPU machine only
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -21,5 +22,5 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
 testpaths = ["tests"]

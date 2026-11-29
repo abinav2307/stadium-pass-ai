@@ -1,8 +1,10 @@
 """The seat-mapping agent.
 
 Claude reads the seating chart image and plain-language seat requests, then
-calls three local tools to turn them into camera files for SuperSplat. Claude
-decides what to do; the Python tools do all the geometry, so the numbers are exact.
+calls local tools to turn them into camera files: still seat views, per-frame
+seat paths for rendering a play, and bullet-time moves between seats. It can
+also sync the tripod cameras' clips. Claude decides what to do; the Python
+tools do all the geometry and signal processing, so the numbers are exact.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ import anthropic
 
 from .align import Similarity, load_landmarks
 from .chart import render_chart
+from .colmap import write_colmap
+from .paths import bullet_time_path, fixed_seat_path
 from .pipeline import write_seat_files
 from .seats import LOOK_AT_CHOICES, CourtPose, load_chart, seat_to_court_pose
 
@@ -34,7 +38,12 @@ Rules:
 - Choose look_at sensibly: baseline seats usually watch the near hoop; sideline seats watch centre court.
   If the request mentions the free-throw line or the shooter, use east_free_throw or west_free_throw.
 - Call plan_seat once per requested seat, giving each a short snake_case name (e.g. sec112_rowF).
-- When every seat is planned, call write_camera_files exactly once.
+- If the request asks for a swing, sweep or bullet-time move between two seats, plan both seats,
+  then call plan_bullet_time with their names (about 75 frames, 2.5 s at 30 fps, unless told otherwise).
+- When every seat is planned, call write_camera_files exactly once. If the request is about a
+  play or video (not a still view), pass play_frames: the play's length in frames (30 per second).
+- If asked to sync camera clips, call sync_clips with the folder; report any camera whose status
+  is "check" and what its notes say.
 - Finish with a short summary: each seat, where it is, and the camera folder to import.
 """
 
@@ -63,9 +72,43 @@ TOOLS = [
         },
     },
     {
+        "name": "plan_bullet_time",
+        "description": "Plan a camera move that swings around the action from one planned seat to another.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "from_seat": {"type": "string", "description": "Name of a seat already planned"},
+                "to_seat": {"type": "string", "description": "Name of a seat already planned"},
+                "frames": {"type": "integer", "description": "Length of the move in frames (30 per second)"},
+                "lift_m": {"type": "number", "description": "Extra height mid-move, meters (default 0.5)"},
+            },
+            "required": ["from_seat", "to_seat"],
+        },
+    },
+    {
         "name": "write_camera_files",
-        "description": "Write COLMAP camera files for every planned seat, ready to import into SuperSplat.",
-        "input_schema": {"type": "object", "properties": {}},
+        "description": ("Write COLMAP camera files for every planned seat and bullet-time move. "
+                        "With play_frames, also write a per-frame camera path per seat for rendering a play."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "play_frames": {"type": "integer", "description": "Frames in the play, for video renders"},
+            },
+        },
+    },
+    {
+        "name": "sync_clips",
+        "description": ("Line up the tripod cameras' clips in time using the clap/dribbles and flash. "
+                        "Returns each camera's offset and whether it needs checking."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "folder": {"type": "string", "description": "Folder holding one clip per camera"},
+                "reference": {"type": "string", "description": "Camera to measure against, e.g. cam01"},
+                "search_end_s": {"type": "number", "description": "Sync happens within this many seconds (default 90)"},
+            },
+            "required": ["folder"],
+        },
     },
 ]
 
@@ -89,6 +132,7 @@ class Session:
         self.drift_m = drift_m
         self.log_path = log_path
         self.seats: list[tuple[str, CourtPose]] = []
+        self.bullets: list[dict] = []
 
     def log(self, kind: str, payload) -> None:
         """Record one step of the run in the log file and print a short line to the console.
@@ -137,11 +181,49 @@ class Session:
                 "court_pose": pose.to_dict(),
                 "scan_eye": [round(v, 4) for v in self.sim.apply_point(pose.eye).tolist()],
             }
+        if name == "plan_bullet_time":
+            seats = dict(self.seats)
+            for key in ("from_seat", "to_seat"):
+                if args[key] not in seats:
+                    raise ValueError(f"No planned seat named {args[key]}; planned: {sorted(seats)}")
+            move = {"from_seat": args["from_seat"], "to_seat": args["to_seat"],
+                    "frames": int(args.get("frames", 75)), "lift_m": float(args.get("lift_m", 0.5))}
+            self.bullets.append(move)
+            return move
         if name == "write_camera_files":
             if not self.seats:
                 raise ValueError("No seats planned yet; call plan_seat first")
-            return write_seat_files(self.out_dir, self.seats, self.sim, self.drift_m)
+            written = write_seat_files(self.out_dir, self.seats, self.sim, self.drift_m)
+            play = args.get("play_frames")
+            if play:
+                for seat_name, pose in self.seats:
+                    path = Path(self.out_dir) / seat_name / "play_path.json"
+                    path.write_text(json.dumps(fixed_seat_path(pose, self.sim, seat_name, int(play))), encoding="utf-8")
+                    written[f"{seat_name}_play"] = str(path)
+            seats = dict(self.seats)
+            for move in self.bullets:
+                label = f"bullet_{move['from_seat']}_to_{move['to_seat']}"
+                cams = bullet_time_path(seats[move["from_seat"]], seats[move["to_seat"]], self.sim,
+                                        move["frames"], move["lift_m"], label)
+                write_colmap(Path(self.out_dir) / label, cams)
+                path = Path(self.out_dir) / label / "path.json"
+                path.write_text(json.dumps(cams), encoding="utf-8")
+                written[label] = str(path)
+            return written
+        if name == "sync_clips":
+            from .capture.media import camera_clips  # needs ffmpeg; imported only when used
+            from .capture.sync import sync_clips
+            folder = Path(args["folder"])
+            clips = camera_clips(sorted(p for p in folder.iterdir() if p.suffix.lower() in (".mp4", ".mov")))
+            if not clips:
+                raise ValueError(f"No .mp4 or .mov clips in {folder}")
+            report = sync_clips(clips, reference=args.get("reference"), search=(0.0, float(args.get("search_end_s", 90))))
+            path = report.save(Path(self.out_dir) / "sync.json")
+            return {"saved_to": str(path), "events_s": report.events_s,
+                    "cameras": [{"name": c.name, "offset_s": c.offset_s, "status": c.status, "notes": c.notes}
+                                for c in report.cameras]}
         raise ValueError(f"Unknown tool {name}")
+
 
 
 def _image_block(path: Path, media_type: str = "image/png") -> dict:

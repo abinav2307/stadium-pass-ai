@@ -59,6 +59,19 @@ class Similarity:
         v = self.R @ np.asarray(d, dtype=float)
         return v / np.linalg.norm(v)
 
+    def invert_point(self, q) -> np.ndarray:
+        """Move a point from the scan back into court coordinates.
+
+        Used to report where calibration placed each tripod camera, in meters.
+
+        Args:
+            q: A point [x, y, z] in scan coordinates.
+
+        Returns:
+            The same point in court meters.
+        """
+        return self.R.T @ (np.asarray(q, dtype=float) - self.t) / self.scale
+
     @classmethod
     def identity(cls) -> "Similarity":
         """Return a transform that changes nothing.
