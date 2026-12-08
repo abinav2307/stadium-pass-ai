@@ -1,0 +1,13 @@
+{
+  "description": "Tripod cameras for the half-court shoot. lens_group decides which cameras share one lens model in COLMAP: same model + same settings = same group.",
+  "cameras": {
+    "cam01": {"model": "GoPro HERO12 Black", "lens_group": "hero12", "spot": "Baseline corner (side A)", "height_ft": 3.5},
+    "cam02": {"model": "GoPro HERO12 Black", "lens_group": "hero12", "spot": "Baseline corner (side B)", "height_ft": 3.5},
+    "cam03": {"model": "GoPro HERO12 Black", "lens_group": "hero12", "spot": "Sideline, level with the free-throw line", "height_ft": 4.5},
+    "cam04": {"model": "GoPro HERO12 Black", "lens_group": "hero12", "spot": "Wing, level with the top of the free-throw circle", "height_ft": 5.5},
+    "cam05": {"model": "GoPro HERO12 Black", "lens_group": "hero12", "spot": "Opposite wing, level with the top of the free-throw circle", "height_ft": 5.5},
+    "cam06": {"model": "GoPro HERO10 Black", "lens_group": "hero10", "spot": "Opposite sideline, level with the free-throw line", "height_ft": 4.5},
+    "cam07": {"model": "GoPro HERO10 Black", "lens_group": "hero10", "spot": "Behind the half-court line, in line with one lane line", "height_ft": 6.8},
+    "cam08": {"model": "GoPro HERO10 Black", "lens_group": "hero10", "spot": "Behind the half-court line, in line with the other lane line", "height_ft": 6.8}
+  }
+}

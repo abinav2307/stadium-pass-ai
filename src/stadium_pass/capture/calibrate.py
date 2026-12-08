@@ -2,10 +2,13 @@
 
 Steps:
 1. `prepare_workspace` puts the walk-around stills in images/walk and each
-   tripod camera's empty-court plate in images/tripod.
-2. `run_colmap` runs COLMAP. Walk-around stills share one camera model (the
-   phone); the eight tripod plates share another (same DJI model, same
-   settings), which helps when each tripod contributes only one image.
+   tripod camera's empty-court plate in images/tripod_<lens group>, e.g.
+   images/tripod_hero12 and images/tripod_hero10.
+2. `run_colmap` runs COLMAP with one lens model per folder: the phone gets
+   one, and each tripod camera model gets one, shared by every camera of that
+   model (same model + same settings = same lens). Sharing matters because
+   each tripod contributes only one image; mixing two models in one group
+   would force them onto a lens that fits neither.
 3. You train a splat of the empty court from this model and click the same
    court landmarks as before (rim, free-throw line ends, lane corners) into a
    landmarks JSON. `tripod_report` uses the existing court fit to place every
@@ -28,25 +31,71 @@ from ..align import Similarity
 from .media import _require
 
 
+def load_rig(path: str | Path) -> dict[str, dict]:
+    """Read the tripod camera list (model, lens group, spot, height) from a rig JSON.
+
+    Args:
+        path: Rig file, e.g. data/capture_rig.json.
+
+    Returns:
+        Camera name -> its entry.
+    """
+    return json.loads(Path(path).read_text(encoding="utf-8"))["cameras"]
+
+
+def lens_groups(rig: dict[str, dict]) -> dict[str, str]:
+    """Which lens group each camera belongs to.
+
+    Args:
+        rig: Output of `load_rig`.
+
+    Returns:
+        Camera name -> lens group, e.g. {"cam01": "hero12", "cam06": "hero10"}.
+    """
+    return {name: cam.get("lens_group", "default") for name, cam in rig.items()}
+
+
+def tripod_folder(group: str | None) -> str:
+    """Folder name for one lens group's plates.
+
+    Args:
+        group: Lens group, or None when every tripod camera is the same model.
+
+    Returns:
+        "tripod_<group>", or "tripod" with no group.
+    """
+    return f"tripod_{group}" if group else "tripod"
+
+
 def prepare_workspace(work_dir: str | Path, walk_frames: list[str | Path],
-                      plates: dict[str, str | Path]) -> Path:
-    """Lay out the images the way COLMAP expects: one sub-folder per physical camera.
+                      plates: dict[str, str | Path], groups: dict[str, str] | None = None) -> Path:
+    """Lay out the images the way COLMAP expects: one sub-folder per lens model.
 
     Args:
         work_dir: Calibration folder to create.
         walk_frames: Stills from `frames.extract_walkaround`.
         plates: Camera name -> empty-court plate, from `frames.extract_plates`.
+        groups: Camera name -> lens group, from `lens_groups`. None puts every
+            tripod camera in one group (only right if they're all the same model).
 
     Returns:
         The images folder.
+
+    Raises:
+        ValueError: If `groups` is given but leaves a camera out.
     """
     images = Path(work_dir) / "images"
     (images / "walk").mkdir(parents=True, exist_ok=True)
-    (images / "tripod").mkdir(parents=True, exist_ok=True)
+    if groups is not None:
+        missing = sorted(set(plates) - set(groups))
+        if missing:
+            raise ValueError(f"No lens group for {missing}; add them to the rig file")
     for p in walk_frames:
         shutil.copy(p, images / "walk" / Path(p).name)
     for name, p in plates.items():
-        shutil.copy(p, images / "tripod" / f"{name}{Path(p).suffix}")
+        folder = images / tripod_folder(groups[name] if groups else None)
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copy(p, folder / f"{name}{Path(p).suffix}")
     return images
 
 
@@ -171,17 +220,17 @@ def tripod_report(model_dir: str | Path, sim: Similarity, expected: list[str]) -
         expected: Camera names you set up, e.g. ["cam01", ..., "cam08"].
 
     Returns:
-        {"cameras": {name: {"court_position", "court_forward", "height_m", "scan_center"}},
-         "missing": [names not registered], "lens": tripod lens parameters}.
+        {"cameras": {name: {"court_position", "court_forward", "height_m", "scan_center", "lens_folder"}},
+         "missing": [names not registered], "lenses": {folder: lens parameters}}.
         Pass "court_position" values to `sync.sync_clips` to correct sound delay.
     """
     poses = read_images_txt(Path(model_dir) / "images.txt")
     lenses = read_cameras_txt(Path(model_dir) / "cameras.txt")
-    found, lens = {}, None
+    found, lens = {}, {}
     for image_name, pose in poses.items():
         folder, stem = image_name.split("/", 1) if "/" in image_name else ("", image_name)
         name = Path(stem).stem
-        if folder != "tripod" or name not in expected:
+        if not folder.startswith("tripod") or name not in expected:
             continue
         court = sim.invert_point(pose["center"])
         fwd = sim.R.T @ pose["forward"]
@@ -190,9 +239,10 @@ def tripod_report(model_dir: str | Path, sim: Similarity, expected: list[str]) -
             "court_forward": [round(v, 3) for v in (fwd / np.linalg.norm(fwd)).tolist()],
             "height_m": round(float(court[2]), 2),
             "scan_center": [round(v, 5) for v in pose["center"].tolist()],
+            "lens_folder": folder,
         }
-        lens = lenses.get(pose["camera_id"])
-    return {"cameras": found, "missing": [n for n in expected if n not in found], "lens": lens}
+        lens[folder] = lenses.get(pose["camera_id"])
+    return {"cameras": found, "missing": [n for n in expected if n not in found], "lenses": lens}
 
 
 def save_report(report: dict, path: str | Path) -> Path:

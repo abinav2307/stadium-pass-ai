@@ -5,6 +5,7 @@ flash, so they need ffmpeg on the PATH but no real footage.
 """
 
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,10 +13,12 @@ from PIL import Image, ImageFilter
 
 from fakeclips import FPS, make_clip
 from stadium_pass.align import Similarity
-from stadium_pass.capture import calibrate, frames, masks
-from stadium_pass.capture.media import camera_clips, timecode_seconds
+from stadium_pass.capture import calibrate, frames, gopro, masks
+from stadium_pass.capture.media import camera_clips, probe, timecode_seconds
 from stadium_pass.capture.sync import SyncReport, sound_delay_s, sync_clips
 from stadium_pass.colmap import write_colmap
+
+RIG = Path(__file__).resolve().parents[1] / "data" / "capture_rig.json"
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
@@ -164,20 +167,64 @@ def test_colmap_poses_round_trip(tmp_path):
 
 
 def test_tripod_report_places_cameras_in_court_meters(tmp_path):
-    """With a scaled, rotated scan, tripods come back in court meters, and a missing one is flagged."""
+    """With a scaled, rotated scan, tripods come back in court meters, with their own lens
+    per camera model, and a missing camera is flagged."""
     angle = np.radians(30)
     R = np.array([[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1]])
     sim = Similarity(0.1, R, np.array([0.5, -0.2, 0.3]), 0.0)
-    court = {"cam01": [9.0, 6.0, 1.1], "cam02": [0.0, -7.5, 2.07]}
-    cams = [{"name": f"tripod/{n}.png", "eye": sim.apply_point(p).tolist(), "target": sim.apply_point([5, 0, 1]).tolist(),
-             "up": sim.apply_direction([0, 0, 1]).tolist()} for n, p in court.items()]
+    court = {"cam01": ("tripod_hero12", [9.0, 6.0, 1.1]), "cam07": ("tripod_hero10", [0.0, -7.5, 2.07])}
+    cams = [{"name": f"{folder}/{n}.png", "eye": sim.apply_point(p).tolist(),
+             "target": sim.apply_point([5, 0, 1]).tolist(), "up": sim.apply_direction([0, 0, 1]).tolist()}
+            for n, (folder, p) in court.items()]
     cams.append({"name": "walk/walk00_000010.jpg", "eye": [0, 0, 0.5], "target": [0, 1, 0.5], "up": [0, 0, 1]})
     write_colmap(tmp_path, cams)
-    report = calibrate.tripod_report(tmp_path, sim, ["cam01", "cam02", "cam03"])
-    assert report["cameras"]["cam02"]["court_position"] == pytest.approx(court["cam02"], abs=1e-3)
+    report = calibrate.tripod_report(tmp_path, sim, ["cam01", "cam02", "cam07"])
+    assert report["cameras"]["cam07"]["court_position"] == pytest.approx(court["cam07"][1], abs=1e-3)
     assert report["cameras"]["cam01"]["height_m"] == pytest.approx(1.1, abs=0.01)
-    assert report["missing"] == ["cam03"]
-    assert report["lens"]["model"] == "PINHOLE"
+    assert report["cameras"]["cam07"]["lens_folder"] == "tripod_hero10"
+    assert set(report["lenses"]) == {"tripod_hero12", "tripod_hero10"}
+    assert report["missing"] == ["cam02"]
+
+
+def test_rig_file_puts_each_camera_model_in_its_own_lens_group(tmp_path):
+    """The shipped rig file splits HERO12s (cam01-05) from HERO10s (cam06-08), and the
+    workspace gets one plate folder per model."""
+    groups = calibrate.lens_groups(calibrate.load_rig(RIG))
+    assert [n for n in sorted(groups) if groups[n] == "hero12"] == ["cam01", "cam02", "cam03", "cam04", "cam05"]
+    assert [n for n in sorted(groups) if groups[n] == "hero10"] == ["cam06", "cam07", "cam08"]
+    plates = {}
+    for name in ("cam02", "cam07"):
+        plates[name] = tmp_path / f"{name}.png"
+        Image.new("RGB", (8, 6)).save(plates[name])
+    images = calibrate.prepare_workspace(tmp_path / "calib", [], plates, groups)
+    assert (images / "tripod_hero12" / "cam02.png").exists()
+    assert (images / "tripod_hero10" / "cam07.png").exists()
+    with pytest.raises(ValueError, match="No lens group"):
+        calibrate.prepare_workspace(tmp_path / "calib2", [], {"cam09": plates["cam02"]}, groups)
+
+
+# ---------- GoPro chapters ----------
+
+def test_gopro_recordings_group_and_order_chapters(tmp_path):
+    """Chapters are grouped by recording and ordered by chapter, ignoring previews."""
+    for name in ("GX020012.MP4", "GX010012.MP4", "GX100012.MP4", "GX010013.MP4", "GL010012.LRV", "GX010012.THM"):
+        (tmp_path / name).write_bytes(b"x" * (10 if "0013" in name else 100))
+    recs = gopro.find_recordings(tmp_path)
+    assert list(recs) == ["0012", "0013"]
+    assert [p.name for p in recs["0012"]] == ["GX010012.MP4", "GX020012.MP4", "GX100012.MP4"]
+    assert gopro.pick_recording(recs) == "0012"          # the largest
+    assert gopro.pick_recording(recs, "13") == "0013"    # asked for by number
+    with pytest.raises(ValueError, match="No recording 0099"):
+        gopro.pick_recording(recs, "0099")
+
+
+def test_gopro_chapters_join_into_one_clip(tmp_path):
+    """Three chapters join losslessly into one clip as long as all three together."""
+    for ch in (1, 2, 3):
+        make_clip(tmp_path / f"GX{ch:02d}0021.MP4", 0.0, 2.0, [], 99.0, seed=ch)
+    out = gopro.join_chapters(gopro.find_recordings(tmp_path)["0021"], tmp_path / "joined" / "cam01.mp4")
+    assert probe(out).duration == pytest.approx(6.0, abs=0.15)
+    assert probe(out).has_audio
 
 
 def test_colmap_commands_use_one_lens_per_folder(tmp_path, monkeypatch):

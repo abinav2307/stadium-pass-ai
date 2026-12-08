@@ -9,12 +9,14 @@ Seats (no footage needed):
                                  per-frame camera path for a seat, or a bullet-time move
 
 Capture (after the shoot; needs ffmpeg, and COLMAP for `calibrate`):
-  sync       shoot/cam*.MP4 --out work/sync.json      line the 8 clips up in time
+  join       --card cards/cam01 --out shoot/cam01.mp4  join one GoPro's split recording into one clip
+  sync       shoot/cam*.mp4 --events 5 --out work/sync.json   line the 8 clips up in time
   plates     --sync work/sync.json --start 31 --duration 4 --out work/take1
   take       --sync work/sync.json --start 45 --duration 10 --out work/take1
   masks      work/take1                                 player masks from the empty-court plates
   walkaround shoot/walk.MOV --out work/calib/walk       sharp stills for calibration
   calibrate  --walk work/calib/walk --plates work/take1/plates --work work/calib
+                                 (lens groups per camera model come from data/capture_rig.json)
   tripods    --model work/calib/sparse/0 --landmarks work/court_landmarks.json --out work/tripods.json
 
 GPU machine:
@@ -34,6 +36,8 @@ from .align import Similarity, load_landmarks
 from .chart import render_chart
 from .pipeline import write_seat_files
 from .seats import LOOK_AT_CHOICES, load_chart, seat_to_court_pose
+
+DEFAULT_RIG = Path(__file__).resolve().parents[2] / "data" / "capture_rig.json"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -105,6 +109,11 @@ def _build_parser() -> argparse.ArgumentParser:
     mk.add_argument("--threshold", type=float, default=30.0, help="Lower catches more; raise if shadows leak in")
     mk.add_argument("--grow", type=int, default=6, help="Safety margin around the player, pixels")
 
+    jn = sub.add_parser("join", help="Join one GoPro's split recording (GX01..., GX02...) into one clip")
+    jn.add_argument("--card", required=True, help="That camera's video folder, e.g. E:/DCIM/100GOPRO or a copy")
+    jn.add_argument("--out", required=True, help="Joined clip, e.g. shoot/cam01.mp4")
+    jn.add_argument("--recording", help="Recording number, e.g. 0012 (default: the largest on the card)")
+
     wa = sub.add_parser("walkaround", help="Pull sharp stills from the handheld walk-around")
     wa.add_argument("clips", nargs="+")
     wa.add_argument("--out", required=True)
@@ -117,11 +126,12 @@ def _build_parser() -> argparse.ArgumentParser:
     ca.add_argument("--work", required=True)
     ca.add_argument("--camera-model", default="OPENCV", choices=["OPENCV", "OPENCV_FISHEYE", "PINHOLE"])
     ca.add_argument("--matcher", default="exhaustive", choices=["exhaustive", "sequential"])
+    ca.add_argument("--rig", default=str(DEFAULT_RIG), help="Camera list with each camera's lens group")
 
     tr = sub.add_parser("tripods", help="Place the tripod cameras in court meters and check all were found")
     tr.add_argument("--model", required=True, help="COLMAP sparse/0 folder")
     tr.add_argument("--landmarks", required=True, help="Court landmarks clicked in the calibration splat")
-    tr.add_argument("--cameras", type=int, default=8)
+    tr.add_argument("--rig", default=str(DEFAULT_RIG), help="Camera list (names to expect)")
     tr.add_argument("--out", default="work/tripods.json")
 
     rd = sub.add_parser("render", help="Render a camera path from trained splats (GPU machine)")
@@ -196,7 +206,7 @@ def _run_path(args: argparse.Namespace) -> None:
 
 
 def _run_capture(args: argparse.Namespace) -> None:
-    """Handle the capture commands: sync, plates, take, masks, walkaround, calibrate, tripods.
+    """Handle the capture commands: join, sync, plates, take, masks, walkaround, calibrate, tripods.
 
     Args:
         args: Parsed command-line options.
@@ -233,18 +243,34 @@ def _run_capture(args: argparse.Namespace) -> None:
     elif args.cmd == "walkaround":
         kept = frames.extract_walkaround(args.clips, args.out, args.every, args.width)
         print(f"kept {len(kept)} sharp stills in {args.out}")
+    elif args.cmd == "join":
+        from .capture.gopro import find_recordings, join_chapters, pick_recording
+
+        recordings = find_recordings(args.card)
+        number = pick_recording(recordings, args.recording)
+        chapters = recordings[number]
+        out = join_chapters(chapters, args.out)
+        others = [n for n in recordings if n != number]
+        print(f"recording {number}: joined {len(chapters)} chapter(s) -> {out}")
+        if others:
+            print(f"also on this card (not used): {others}; pass --recording to pick one of these instead")
     elif args.cmd == "calibrate":
-        from .capture.calibrate import prepare_workspace, run_colmap
+        from .capture.calibrate import lens_groups, load_rig, prepare_workspace, run_colmap
 
         plates = {p.stem: str(p) for p in sorted(Path(args.plates).glob("*.png"))}
         walk = sorted(str(p) for p in Path(args.walk).glob("*.jpg"))
-        prepare_workspace(args.work, walk, plates)
+        groups = lens_groups(load_rig(args.rig))
+        prepare_workspace(args.work, walk, plates, groups)
+        for g in sorted(set(groups.values())):
+            print(f"lens group {g}: {', '.join(n for n in sorted(groups) if groups[n] == g)}")
         print(f"COLMAP model: {run_colmap(args.work, args.camera_model, args.matcher)}")
     elif args.cmd == "tripods":
         from .capture.calibrate import save_report, tripod_report
 
         sim = load_landmarks(args.landmarks, load_chart())
-        expected = [f"cam{i:02d}" for i in range(1, args.cameras + 1)]
+        from .capture.calibrate import load_rig
+
+        expected = sorted(load_rig(args.rig))
         report = tripod_report(args.model, sim, expected)
         save_report(report, args.out)
         for name, c in report["cameras"].items():

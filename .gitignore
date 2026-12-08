@@ -14,3 +14,7 @@ renders/
 *.mov
 *.MOV
 *.wav
+out/
+*.pt
+*.tar
+*.npz

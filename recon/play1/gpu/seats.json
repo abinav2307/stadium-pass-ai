@@ -1,0 +1,72 @@
+{
+ "courtside": {
+  "eye": [
+   6.5,
+   -7.6,
+   1.15
+  ],
+  "target": [
+   7.6,
+   0.0,
+   1.6
+  ],
+  "hfov_deg": 62,
+  "note": "front row, side of the lane"
+ },
+ "baseline": {
+  "eye": [
+   13.0,
+   2.0,
+   3.4
+  ],
+  "target": [
+   5.5,
+   0.0,
+   0.8
+  ],
+  "hfov_deg": 62,
+  "note": "low seats behind the basket"
+ },
+ "corner_mid": {
+  "eye": [
+   12.0,
+   -8.5,
+   4.5
+  ],
+  "target": [
+   6.5,
+   0.0,
+   1.2
+  ],
+  "hfov_deg": 55,
+  "note": "corner, a few rows up"
+ },
+ "sideline_upper": {
+  "eye": [
+   4.0,
+   12.0,
+   7.5
+  ],
+  "target": [
+   6.5,
+   0.0,
+   1.2
+  ],
+  "hfov_deg": 50,
+  "note": "upper bowl, sideline"
+ },
+ "halfcourt_upper": {
+  "eye": [
+   -6.0,
+   0.0,
+   8.0
+  ],
+  "target": [
+   6.0,
+   0.0,
+   1.2
+  ],
+  "hfov_deg": 45,
+  "note": "upper bowl at half court, facing the hoop"
+ }
+}
