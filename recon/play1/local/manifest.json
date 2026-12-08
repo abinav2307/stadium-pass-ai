@@ -1,0 +1,55 @@
+{
+ "ref_start_s": 248.0,
+ "frames": 285,
+ "fps": 29.97002997002997,
+ "cameras": {
+  "cam01": {
+   "clip": "GX010004",
+   "first_frame_index": 13332,
+   "timing_error_ms": -5.1,
+   "frames": 285
+  },
+  "cam02": {
+   "clip": "GX010002",
+   "first_frame_index": 4949,
+   "timing_error_ms": 6.32,
+   "frames": 285
+  },
+  "cam03": {
+   "clip": "GX010004",
+   "first_frame_index": 11295,
+   "timing_error_ms": -5.15,
+   "frames": 285
+  },
+  "cam04": {
+   "clip": "GX010003",
+   "first_frame_index": 14865,
+   "timing_error_ms": -2.25,
+   "frames": 285
+  },
+  "cam05": {
+   "clip": "GX010002",
+   "first_frame_index": 6399,
+   "timing_error_ms": 4.45,
+   "frames": 285
+  },
+  "cam06": {
+   "clip": "GX010002",
+   "first_frame_index": 5627,
+   "timing_error_ms": -5.68,
+   "frames": 285
+  },
+  "cam07": {
+   "clip": "GX010003",
+   "first_frame_index": 8154,
+   "timing_error_ms": 6.6,
+   "frames": 285
+  },
+  "cam08": {
+   "clip": "GX010002",
+   "first_frame_index": 14853,
+   "timing_error_ms": 4.75,
+   "frames": 285
+  }
+ }
+}

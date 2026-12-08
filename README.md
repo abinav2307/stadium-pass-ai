@@ -37,7 +37,7 @@ seat cameras render it as video.
 
 ---
 
-## Status (as of November 28, 2026)
+## Status (as of December 7, 2026)
 
 | Stage | Status |
 | --- | --- |
@@ -47,10 +47,13 @@ seat cameras render it as video.
 | Scan lined up with court coordinates | Done: 5 landmarks, about 17 cm average error |
 | Seat-mapping agent and geometry tools | Done |
 | Seat renders in SuperSplat, 2:45 demo video | Done (Nov 25) |
-| Multi-camera capture code: sync, frames, plates, masks, calibration, seat and bullet-time paths | Done, tested on generated clips; 40 tests passing |
-| Shoot with 8 tripod cameras (DJI Osmo Action 4) | **Next** |
-| Per-frame player training on a rented GPU | After the shoot |
-| Rendered seat videos of a real play | December |
+| Multi-camera capture code: GoPro chapter joining, sync, frames, plates, masks, calibration (one lens model per camera model), seat and bullet-time paths | Done, tested on generated clips; 43 tests passing |
+| Shoot with 8 tripod cameras (5 GoPro HERO12 Black, 3 HERO10 Black; see `data/capture_rig.json`) | Done (Dec 6): 9 plays, all 8 cameras synced to within a frame |
+| Calibration: all 8 tripods placed in court meters | Done: 0.6 px reprojection error, 6.7 cm court fit |
+| Court as a 3D Gaussian splat, trained on a rented RTX 5090 | Done: 26-32 dB PSNR against the real cameras |
+| Player, frame by frame (Play 1, 285 frames) | Done, three versions; v2 used in the demo update. Recognisable from every seat, still grainy up close |
+| Rendered seat videos and bullet time of a real play | Done for Play 1 |
+| Body-model player (v4): SAM 3D Body + MHR, gaussians bound to the body | Code written and tested on CPU; waiting on model access to run on a GPU |
 
 ---
 
@@ -124,6 +127,27 @@ This code takes their clips from the card to synced, masked frames ready for tra
 tripod in court meters. It was written before the shoot and tested on generated clips with known start
 times, claps and a flash, so problems show up in the tests rather than on the day.
 
+### 8. Shoot and Play 1 reconstruction (December 6-7)
+Eight tripod cameras and an iPhone walk-around at a park court; nine plays. The code that took it from
+memory cards to seat videos is under `recon/`:
+- **Sync:** sound onsets cross-correlated between cameras, refined on about 30 sharp sounds. Two GoPros
+  dropped audio packets, which showed up as fake drift; re-extracting the audio with gaps filled fixed it.
+  All 8 cameras agree to within 2-12 ms.
+- **Calibration:** 270 iPhone stills plus one empty-court frame per tripod in one COLMAP run (277 images,
+  0.62 px error). One HERO12 had been left in its wide fisheye lens mode and only placed via a fisheye
+  model and PnP. Court axes from the rim, free-throw and baseline corners clicked in two cameras.
+- **Masks:** each frame against that camera's empty-court plate, then a 3D cross-check: a 10 cm voxel
+  only counts as the player if nearly every camera that sees it agrees. That removes moving trees and
+  people walking outside the fence, and keeps the ball in flight.
+- **Court:** gsplat, the cameras fixed at their calibrated poses, a learned colour correction per image.
+- **Player:** frame by frame on top of the frozen court, laid over each camera's plate. v1 let the
+  gaussian count run away (up to 1.5 M) and looked like coloured noise from new angles; v2 capped and
+  pruned it and is what the demo update uses; v3 loosened it again and got noisier.
+- **v4 (written, not yet run):** Meta's SAM 3D Body estimates the body in each camera; the 8 estimates are
+  fused into one MHR body per frame in court meters; one set of gaussians is bound to the body's
+  triangles and trained on all 285 frames x 8 cameras at once. The fusion step recovers a known
+  synthetic pose to 1-4 cm from noisy single-camera guesses.
+
 ---
 
 ## Design decisions
@@ -153,9 +177,11 @@ times, claps and a flash, so problems show up in the tests rather than on the da
 
 ## Known limitations
 
-- **Motion is not trained yet.** Capture, sync, masks, calibration and rendering are written; the
-  frame-by-frame player training will be built against the real footage, using gsplat on a rented GPU.
-  `render.py` follows gsplat's documented API but has not yet run on a GPU.
+- **The player is still grainy from new angles.** Fitting each frame on its own from 8 low cameras
+  leaves too many equally good answers; v4's body model is the fix.
+- **High seats look smeared.** Nothing was filmed from above about 2 m, so upper-bowl views are rough.
+- **The `recon/` scripts are as they were run.** Some paths point at the machines they ran on (the
+  RunPod volume, the capture laptop); they document the process rather than install as a package yet.
 - **Eight cameras is sparse.** Fast, small things (the ball, hands) will be the softest parts of a render.
 - **Fence placement.** On this court, a fence sits just behind the baselines, so the baseline sections
   fall outside the captured area. Demo seats will be chosen along the sidelines and inside the fence.
@@ -167,11 +193,10 @@ times, claps and a flash, so problems show up in the tests rather than on the da
 
 ## Next steps
 
-1. Shoot: 8 tripod cameras around a half court, clap + flash + three dribbles, empty-court plates,
-   handheld walk-around, then 10-15 second plays.
-2. `sync` -> `plates` -> `take` -> `masks`; `walkaround` -> `calibrate` -> `tripods`.
-3. Train the empty court once; then the player frame by frame, each frame starting from the last.
-4. Render three seats and one bullet-time move; cut the December demo video.
+1. Run v4 (body-model player) on a GPU once model access is approved; compare with v2.
+2. SAM 3 masks; a diffusion clean-up pass on renders, fed back as training views.
+3. Play 9 (a miss, a rebound and a make) with the same pipeline.
+4. Fold the `recon/` scripts into the `stadium_pass` package and its tests.
 5. Later: live reconstruction.
 
 ---
@@ -190,13 +215,18 @@ times, claps and a flash, so problems show up in the tests rather than on the da
 | `src/stadium_pass/capture/frames.py` | Synced frames per camera, empty-court plates, walk-around stills, MP4 encode |
 | `src/stadium_pass/capture/masks.py` | Player masks from each camera's empty-court plate |
 | `src/stadium_pass/capture/calibrate.py` | Runs COLMAP; places tripods in court meters |
+| `src/stadium_pass/capture/gopro.py` | Joins GoPro's split recordings into one clip per camera |
 | `src/stadium_pass/capture/media.py` | ffmpeg/ffprobe wrappers |
+| `data/capture_rig.json` | The 8 tripod cameras: model, lens group, spot, height |
 | `src/stadium_pass/agent.py` | Claude agent loop, logging, render check |
 | `src/stadium_pass/chart.py` | Draws the seating chart image Claude reads |
 | `src/stadium_pass/__main__.py` | Command line |
 | `data/park_seating.json` | Measured court size, rows and sections |
+| `recon/calibration/` | Walk-around + tripod calibration (COLMAP), court alignment, and their results |
+| `recon/play1/local/` | CPU steps on the capture laptop: frame extraction, masks, 3D mask cross-check |
+| `recon/play1/gpu/` | RunPod steps: lens correction, court and player training (v2, v4), seat and bullet-time renders; see `RUNPOD.md` |
 | `data/landmarks.json` | Measured landmarks: court and scan positions |
-| `tests/` | 40 tests (geometry, alignment, camera files, agent loop, sync, frames, masks, calibration, paths, splat reading); none call the API. Capture tests generate fake clips with ffmpeg |
+| `tests/` | 43 tests (geometry, alignment, camera files, agent loop, sync, frames, masks, calibration, paths, splat reading); none call the API. Capture tests generate fake clips with ffmpeg |
 
 ## Setup
 
@@ -221,21 +251,28 @@ The capture commands also need [ffmpeg](https://ffmpeg.org/) on the PATH (`winge
 
 ### After the shoot
 
-Name the clips `cam01.MP4` ... `cam08.MP4` (any name containing `camN` works). Times for `plates` and
-`take` are in the reference camera's seconds (cam01 by default).
+GoPros split long recordings into ~4 GB chapters (GX010012.MP4, GX020012.MP4, ...). Copy each card's
+DCIM/100GOPRO folder to `cards/cam01` ... `cards/cam08`, then join each into one clip. Times for `plates`
+and `take` are in the reference camera's seconds (cam01 by default).
 
 ```bash
-python -m stadium_pass sync shoot/cam*.MP4 --out work/sync.json                      # check every camera says "ok"
+python -m stadium_pass join --card cards/cam01 --out shoot/cam01.mp4                 # repeat for cam02 ... cam08
+python -m stadium_pass sync shoot/cam*.mp4 --events 5 --out work/sync.json           # 3 claps + 2 bounces; every camera should say "ok"
 python -m stadium_pass plates --sync work/sync.json --start 31 --duration 4 --out work/take1   # empty court
 python -m stadium_pass take   --sync work/sync.json --start 45 --duration 10 --out work/take1  # the play
 python -m stadium_pass masks work/take1                                               # look at masks/preview_*.jpg
 python -m stadium_pass walkaround shoot/walk.MOV --out work/calib/walk
 python -m stadium_pass calibrate --walk work/calib/walk --plates work/take1/plates --work work/calib
 python -m stadium_pass tripods --model work/calib/sparse/0 --landmarks work/court_landmarks.json --out work/tripods.json
-python -m stadium_pass sync shoot/cam*.MP4 --tripods work/tripods.json --source 4.3 0 1.0 --out work/sync.json  # re-sync without sound delay
+python -m stadium_pass sync shoot/cam*.mp4 --events 5 --tripods work/tripods.json --source 4.3 0 1.0 --out work/sync.json  # re-sync without sound delay
 ```
 
-Use the same `--width` for `plates` and `take` (default 1440). `calibrate` needs COLMAP installed; for the
+On Windows PowerShell, join all eight at once:
+`1..8 | % { $n = "{0:D2}" -f $_; python -m stadium_pass join --card cards/cam$n --out shoot/cam$n.mp4 }`
+
+`data/capture_rig.json` lists each tripod camera's model, spot and height. `calibrate` uses its
+`lens_group` field so the HERO12s share one lens model in COLMAP and the HERO10s another; edit it if
+cameras move between spots. Use the same `--width` for `plates` and `take` (default 1440). `calibrate` needs COLMAP installed; for the
 155-degree ultra-wide lens mode add `--camera-model OPENCV_FISHEYE`. When training the court splat from
 this COLMAP model, keep its coordinates (in gsplat's trainer, turn off world-space normalisation) so the
 landmarks and tripod positions stay valid.
@@ -260,6 +297,12 @@ Defaults to `claude-sonnet-5-5`; set `CLAUDE_MODEL` in `.env` to override.
 The code was written with AI assistance (Claude), working from the design decisions above. The capture,
 court measurements and landmark readings were done by hand and checked numerically, as shown in the
 build log.
+
+## Third-party software
+
+gsplat (Apache 2.0) does the splatting; no Inria Gaussian Splatting code is used. v4 uses Meta's MHR body
+model (Apache 2.0) and SAM 3D Body (Meta SAM License, which allows commercial use; weights are downloaded
+by the user, not redistributed here). COLMAP/pycolmap (BSD) for calibration.
 
 ## License
 
