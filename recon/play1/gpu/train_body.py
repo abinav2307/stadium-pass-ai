@@ -100,6 +100,21 @@ for s in range(0, len(Gf), 2_000_000):
     vis_cnt[s:s + 2_000_000] = ok.sum(0).to(torch.int8)
 
 ball_c = torch.full((Fn, 3), float("nan"), device=DEV)
+
+
+def clusters(P, link=0.085):
+    """Connected groups of residual voxels (neighbours within `link` m)."""
+    lab = torch.arange(len(P), device=P.device)
+    A = torch.cdist(P, P) < link
+    for _ in range(60):                                  # min-label propagation
+        new = torch.where(A, lab[None, :], torch.full_like(A, len(P), dtype=lab.dtype)).min(1).values
+        new = torch.minimum(new, lab)
+        if torch.equal(new, lab):
+            break
+        lab = new
+    return [P[lab == u] for u in torch.unique(lab)]
+
+
 with torch.no_grad():
     for i in range(Fn):
         m = MSK[i].to(DEV).reshape(C, -1)
@@ -113,17 +128,42 @@ with torch.no_grad():
             continue
         vs = verts[i][::3]
         d = torch.cat([torch.cdist(P[a:a + 4096], vs).min(1).values for a in range(0, len(P), 4096)])
-        R = P[d > 0.15]
-        if len(R) < 6:
+        R = P[d > 0.12]
+        if len(R) < 5 or len(R) > 6000:
             continue
-        c0 = R.mean(0)
-        for _ in range(8):                                   # mean shift onto the densest ball-sized blob
-            w = ((R - c0).norm(dim=1) < 0.25).float()
-            if w.sum() < 4:
-                break
-            c0 = (R * w[:, None]).sum(0) / w.sum()
-        if ((R - c0).norm(dim=1) < 0.25).sum() >= 6:
-            ball_c[i] = c0
+        best, best_score = None, -1e9
+        for g in clusters(R):
+            ext = (g.max(0).values - g.min(0).values).max()
+            ctr = g.mean(0)
+            if len(g) < 5 or len(g) > 400 or ext > 0.6 or ctr[2] < 0.1:
+                continue                              # not ball-shaped: shadow patches, loose clothing, noise
+            gap = torch.cdist(ctr[None], vs).min()   # how clearly separate from the body
+            score = float(gap) + 0.002 * len(g)
+            if score > best_score:
+                best, best_score = ctr, score
+        if best is not None:
+            ball_c[i] = best
+# reject isolated jumps (ball moves < ~0.5 m between frames at 30 fps)
+bc = ball_c.clone()
+for i in range(Fn):
+    if torch.isnan(bc[i, 0]):
+        continue
+    nb = [bc[j] for j in (i - 2, i - 1, i + 1, i + 2) if 0 <= j < Fn and not torch.isnan(bc[j, 0])]
+    if len(nb) >= 2 and min(float((bc[i] - q).norm()) for q in nb) > 0.6:
+        ball_c[i] = float("nan")
+# ball in free flight: the track from the 8-camera mask carving (play1/ball_track.npy) is authoritative
+track = None
+tp = ROOT / "play1" / "ball_track.npy"
+if tp.exists():
+    t = np.load(tp)
+    track = torch.tensor(t[frames], device=DEV, dtype=torch.float32)
+    fly = ~torch.isnan(track[:, 0])
+    near = torch.zeros(Fn, dtype=torch.bool, device=DEV)           # own guesses next to a flight frame are dropped
+    for j in torch.nonzero(fly).flatten().tolist():
+        near[max(0, j - 3):j + 4] = True
+    ball_c[near] = float("nan")
+    ball_c[fly] = track[fly]
+    print(f"ball in flight in {int(fly.sum())} frames (from the mask carving)")
 # fill gaps by interpolation (ball in the hands, hidden by the body)
 known = torch.nonzero(~torch.isnan(ball_c[:, 0])).flatten().cpu().numpy()
 print(f"ball found in {len(known)} of {Fn} frames")
@@ -171,10 +211,11 @@ sph = torch.stack([torch.cos(th_) * torch.sin(phi), torch.sin(th_) * torch.sin(p
 ball = torch.nn.ParameterDict({
     "local": torch.nn.Parameter(sph * 0.115),
     "scales": torch.nn.Parameter(torch.full((NB, 3), math.log(0.012), device=DEV)),
-    "opacities": torch.nn.Parameter(torch.logit(torch.full((NB,), 0.6, device=DEV))),
+    "opacities": torch.nn.Parameter(torch.logit(torch.full((NB,), 0.9, device=DEV)), requires_grad=False),
     "sh0": torch.nn.Parameter(rgb_to_sh0(torch.tensor([0.75, 0.38, 0.18], device=DEV)).repeat(NB, 1)[:, None, :]),
 })
 ball_pos = torch.nn.Parameter(ball_c.clone())
+fly_w = (~torch.isnan(track[:, 0])).float() if track is not None else torch.zeros(Fn, device=DEV)
 
 opt = torch.optim.Adam([
     {"params": [body["offset"]], "lr": 1e-4}, {"params": [body["quat"]], "lr": 1e-3},
@@ -182,7 +223,7 @@ opt = torch.optim.Adam([
     {"params": [body["sh0"]], "lr": 2.5e-3},
     {"params": [d_rot, d_tr], "lr": 2e-4},
     {"params": [ball["local"]], "lr": 1e-4}, {"params": [ball["scales"]], "lr": 5e-3},
-    {"params": [ball["opacities"]], "lr": 3e-2}, {"params": [ball["sh0"]], "lr": 2.5e-3},
+    {"params": [ball["sh0"]], "lr": 2.5e-3},
     {"params": [ball_pos], "lr": 1e-3},
 ], eps=1e-15)
 sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: 0.1 ** (s / args.steps))
@@ -249,7 +290,8 @@ for step in range(args.steps):
     s_loss = 1 - torch.stack(s_terms).mean() if s_terms else torch.zeros((), device=DEV)
     l_out = (a * outside).sum() / (outside.sum() + 1)
     reg = torch.relu(torch.exp(body["scales"]) - 0.04).mean() * 10 + (d_rot ** 2).mean() + (d_tr ** 2).mean() * 10 \
-        + ((ball_pos[1:] - ball_pos[:-1]) ** 2).sum(1).mean() * 0.1 + (body["offset"] ** 2).mean() * 10
+        + ((ball_pos[1:] - ball_pos[:-1]) ** 2).sum(1).mean() * 0.1 + (body["offset"] ** 2).mean() * 10 \
+        + (((ball_pos - ball_c) ** 2).sum(1) * fly_w).mean() * 100
     loss = 0.8 * l1 + 0.2 * s_loss + 1.0 * l_out + reg
     opt.zero_grad(set_to_none=True); loss.backward(); opt.step(); sched.step()
     if step % 1000 == 0 or step == args.steps - 1:
