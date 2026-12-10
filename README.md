@@ -37,7 +37,7 @@ seat cameras render it as video.
 
 ---
 
-## Status (as of December 7, 2026)
+## Status (as of December 10, 2026)
 
 | Stage | Status |
 | --- | --- |
@@ -53,7 +53,10 @@ seat cameras render it as video.
 | Court as a 3D Gaussian splat, trained on a rented RTX 5090 | Done: 26-32 dB PSNR against the real cameras |
 | Player, frame by frame (Play 1, 285 frames) | Done, three versions; v2 used in the demo update. Recognisable from every seat, still grainy up close |
 | Rendered seat videos and bullet time of a real play | Done for Play 1 |
-| Body-model player (v4): SAM 3D Body + MHR, gaussians bound to the body | Code written and tested on CPU; waiting on model access to run on a GPU |
+| Body-model player (v4): SAM 3D Body + MHR, gaussians bound to the body | Done: one solid player across all 285 frames, no per-frame speckle |
+| Ball tracked in 3D through the shot (v4c) | Done: release, rim, drop |
+| Full-resolution training (native 2.7K / 4K, crops around the player) | Done: cleaner surfaces, correct ball colour |
+| Rendering with real-camera colours near the cameras (v5) | Done: courtside and corner close to real footage; far angles fall back to the learned model |
 
 ---
 
@@ -148,6 +151,22 @@ memory cards to seat videos is under `recon/`:
   triangles and trained on all 285 frames x 8 cameras at once. The fusion step recovers a known
   synthetic pose to 1-4 cm from noisy single-camera guesses.
 
+### 9. Body model, ball tracking and real-camera colours (December 7-10)
+- **v4 ran on a GPU:** SAM 3D Body found the player in all 8 cameras on all 285 frames; fusing the 8
+  estimates put the body on the court to within a few cm (feet 3.9 cm above the surface). One set of
+  gaussians bound to the body removed the per-frame speckle of v1-v3.
+- **Ball (v4b, v4c):** looking for the ball in what the body model doesn't explain failed during the
+  shot. The 3D mask cross-check from the start of the project finds it cleanly in flight (frames
+  116-163: release at ~2.6 m, rolling on the rim at ~3.3 m, dropping), so that track now anchors it.
+- **Full resolution:** frames re-extracted at the cameras' native size; training renders crops around
+  the player. Cleaner, with the right ball colour, but not much sharper: training views alone can't
+  add detail where pose and clothing vary.
+- **Real-camera colours (v5, v5b):** at render time, each player pixel is placed in 3D and coloured from
+  the synced real frames that see it from a similar angle (depth test, mask test, angle weighting),
+  rendered anti-aliased at 2x and shrunk. Courtside and corner views now look close to the footage.
+  At angles far from every camera the masks' generous edges let background colour in around the
+  head; those shots use the anti-aliased render without real colours for now.
+
 ---
 
 ## Design decisions
@@ -177,8 +196,9 @@ memory cards to seat videos is under `recon/`:
 
 ## Known limitations
 
-- **The player is still grainy from new angles.** Fitting each frame on its own from 8 low cameras
-  leaves too many equally good answers; v4's body model is the fix.
+- **The player is softer away from the cameras.** Near the 8 cameras, real-camera colours make him look
+  like the footage; elsewhere the learned colours are smoother and less detailed. A pose-driven
+  appearance model and a cross-camera colour check are the next steps.
 - **High seats look smeared.** Nothing was filmed from above about 2 m, so upper-bowl views are rough.
 - **The `recon/` scripts are as they were run.** Some paths point at the machines they ran on (the
   RunPod volume, the capture laptop); they document the process rather than install as a package yet.
@@ -193,8 +213,8 @@ memory cards to seat videos is under `recon/`:
 
 ## Next steps
 
-1. Run v4 (body-model player) on a GPU once model access is approved; compare with v2.
-2. SAM 3 masks; a diffusion clean-up pass on renders, fed back as training views.
+1. Cross-camera colour check, so the real-camera colours also work for the bullet-time orbit.
+2. Pose-driven appearance (a small network from the skeleton to per-gaussian corrections); SAM 3 masks.
 3. Play 9 (a miss, a rebound and a make) with the same pipeline.
 4. Fold the `recon/` scripts into the `stadium_pass` package and its tests.
 5. Later: live reconstruction.

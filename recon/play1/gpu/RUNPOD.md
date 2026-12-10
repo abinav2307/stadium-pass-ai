@@ -24,3 +24,15 @@ Check `out/player_check/*.jpg` (real | fitted, cropped around the player).
     python render.py --seat courtside
     python render.py --seat courtside --bullet 140   # freeze at frame 140 and orbit
 Seats are in `seats.json`. Videos land in `out/renders/`.
+
+## 5. v4: body-model player (needs access to facebook/sam-3d-body-dinov3)
+    bash setup_v4.sh                      # once: packages, SAM 3D Body checkout and weights (asks for an HF token)
+    nohup bash run_v4.sh > run_v4.log 2>&1 &
+`run_v4c.sh` retrains with the ball flight track (`play1/ball_track.npy`, from `local/balltrack.py`).
+
+## 6. Full resolution (native 2.7K / 4K frames from `local/extract_full.py` and `local/plates_full.py`)
+    nohup bash run_v4full.sh > run_v4full.log 2>&1 &
+
+## 7. Renders with real-camera colours (no retraining)
+    python render_v5.py --seat courtside --mode real     # or --mode aa for anti-aliased only
+    python render_v5.py --seat courtside --bullet 140 --mode aa
