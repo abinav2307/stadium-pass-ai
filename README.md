@@ -51,7 +51,7 @@ seat cameras render it as video.
 | Shoot with 8 tripod cameras (5 GoPro HERO12 Black, 3 HERO10 Black; see `data/capture_rig.json`) | Done (Dec 6): 9 plays, all 8 cameras synced to within a frame |
 | Calibration: all 8 tripods placed in court meters | Done: 0.6 px reprojection error, 6.7 cm court fit |
 | Court as a 3D Gaussian splat, trained on a rented RTX 5090 | Done: 26-32 dB PSNR against the real cameras |
-| Player, frame by frame (Play 1, 285 frames) | Done, three versions; v2 used in the demo update. Recognisable from every seat, still grainy up close |
+| Player, frame by frame (Play 1, 285 frames) | Done. Body-model player (v4c, full resolution) with real-camera colouring (v5b) is what the demo update uses; earlier versions v1–v3 are kept for comparison |
 | Rendered seat videos and bullet time of a real play | Done for Play 1 |
 | Body-model player (v4): SAM 3D Body + MHR, gaussians bound to the body | Done: one solid player across all 285 frames, no per-frame speckle |
 | Ball tracked in 3D through the shot (v4c) | Done: release, rim, drop |
