@@ -16,6 +16,7 @@ Output: out/renders/<seat>[_bullet<F>]_<player>_<mode>.mp4
 """
 import argparse
 import json
+import os
 import math
 from pathlib import Path
 
@@ -107,8 +108,8 @@ def real_frame(f):
     p = player(f); data = []
     for c, n in enumerate(names):
         img = torch.from_numpy(cv2.imread(str(ROOT / "play1_full" / "frames" / n / f"{f:06d}.jpg"))[:, :, ::-1].copy()).to(DEV)
-        m = cv2.imread(str(ROOT / "play1_full" / "masks" / n / f"{f:06d}.png"), 0) > 127
-        m = cv2.erode(m.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0          # stay off the silhouette edge
+        m = cv2.imread(str(ROOT / "play1_full" / os.environ.get("SP_MASKS", "masks") / n / f"{f:06d}.png"), 0) > 127
+        m = cv2.erode(m.astype(np.uint8), np.ones((int(os.environ.get("SP_ERODE", "9")),) * 2, np.uint8)) > 0          # stay off the silhouette edge
         w, h = WHr[c]; Kd = Kr[c].clone(); Kd[:2] /= DS
         _, d, a = render(p, Vr[c], Kd, w // DS, h // DS, 0)
         d = torch.where(a > 0.3, d, torch.full_like(d, 1e6))

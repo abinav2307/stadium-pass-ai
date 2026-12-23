@@ -11,6 +11,7 @@ Output: out/<tag>/000000.pt ... (same format as before; render.py works unchange
 """
 import argparse
 import json
+import os
 import math
 import time
 from pathlib import Path
@@ -75,7 +76,7 @@ VA = [valid[c].cpu().numpy() for c in range(C)]
 CROP = [[None] * C for _ in range(Fn)]          # (y0, x0, img uint8 [h,w,3], mask bool, region bool, outside bool, gain[3])
 for i, f in enumerate(frames):
     for c, n in enumerate(names):
-        m = cv2.imread(str(ROOT / "play1_full" / "masks" / n / f"{f:06d}.png"), 0) > 127
+        m = cv2.imread(str(ROOT / "play1_full" / os.environ.get("SP_MASKS", "masks") / n / f"{f:06d}.png"), 0) > 127
         ys, xs = np.nonzero(m)
         if len(xs) < 200:
             continue
