@@ -47,6 +47,7 @@ ap.add_argument("--gate-lo", type=float, default=0.82, help="cos of the angle be
 ap.add_argument("--gate-hi", type=float, default=0.94, help="cos of the angle within which real colours are fully used")
 ap.add_argument("--out", default=str(ROOT / "out"))
 ap.add_argument("--seats", default="seats_v6.json")
+ap.add_argument("--net", choices=["recon", "sim", "static"], default="recon", help="reconstructed (v6), simulated (net_sim.py) or frozen net")
 ap.add_argument("--agree", type=float, default=0.14, help="how far a camera colour may be from the model's before it is distrusted")
 args = ap.parse_args()
 OUT = Path(args.out); (OUT / "renders").mkdir(parents=True, exist_ok=True)
@@ -56,16 +57,42 @@ W, H, SS = args.width, args.height, args.ss
 court = torch.load(OUT / "court.pt"); sh = int(court["sh_degree"])
 _craw = {k: court[k].to(DEV) for k in ("means", "scales", "quats", "opacities", "sh0", "shN")}
 _netinfo = OUT / "net_dyn" / "court_keep.pt"
-if _netinfo.exists():
+_net_rest = None; _sim = None
+if args.net == "sim" and (OUT / "net" / "net_frames.npz").exists():
+    nz = np.load(OUT / "net" / "net_frames.npz"); meta = json.loads(str(nz["meta"]))
+    rcen = torch.tensor(meta["rim_center"], dtype=torch.float32, device=DEV)
+    rim_r, net_len = float(meta["rim_radius"]), float(meta["net_length"])
+    d = _craw["means"] - rcen; r = torch.linalg.norm(d[:, :2], dim=1); z = _craw["means"][:, 2]
+    frozen = ((r < rim_r + 0.03) & (z < rcen[2] - 0.035) & (z > rcen[2] - net_len - 0.15)) | \
+             ((r < rim_r - 0.04) & (z < rcen[2] + 0.06) & (z > rcen[2] - net_len - 0.15))
+    cp = activated({k: v[~frozen] for k, v in _craw.items()})
+    _sim = {k: torch.from_numpy(nz[k]).to(DEV) for k in ("means", "quats", "scales")}
+    n = _sim["means"].shape[1]
+    _sim_fixed = {"opacities": torch.from_numpy(nz["opacities"]).to(DEV).reshape(n, *_craw["opacities"].shape[1:]),
+                  "sh0": torch.from_numpy(nz["sh0"]).to(DEV),
+                  "shN": torch.zeros((n, *_craw["shN"].shape[1:]), device=DEV)}
+    print(f"simulated net: on ({int(frozen.sum())} frozen court Gaussians removed, {n} string Gaussians per frame)")
+elif args.net == "recon" and _netinfo.exists():
     _keep = torch.load(_netinfo)["keep"].to(DEV)
     cp = activated({k: v[_keep] for k, v in _craw.items()}); _net_rest = {k: v[~_keep] for k, v in _craw.items()}
-    print("moving net: on")
+    print("moving net: on (reconstructed)")
 else:
-    cp = activated(_craw); _net_rest = None
+    cp = activated(_craw)
+    print("net: frozen")
+
+
+def net_moves(f):
+    if _sim is not None:
+        return True
+    return _net_rest is not None and (OUT / "net_dyn" / f"{f:06d}.pt").exists()
 
 
 def court_set(f):
-    """Static court + the net as reconstructed for frame f (rest shape outside the fitted frames)."""
+    """Static court + the net for frame f (simulated, reconstructed, or rest shape)."""
+    if _sim is not None:
+        g = min(f, _sim["means"].shape[0] - 1)
+        a = activated({"means": _sim["means"][g], "quats": _sim["quats"][g], "scales": _sim["scales"][g], **_sim_fixed})
+        return {k: torch.cat([cp[k], a[k]]) for k in cp}
     if _net_rest is None:
         return cp
     p = OUT / "net_dyn" / f"{f:06d}.pt"
@@ -179,7 +206,7 @@ court_cache = {}
 @torch.no_grad()
 def draw(f, V, K, cache_key=None):
     w, h = W * SS, H * SS
-    key = (cache_key, f if _net_rest is not None and (OUT / "net_dyn" / f"{f:06d}.pt").exists() else -1)
+    key = (cache_key, f if net_moves(f) else -1)
     if cache_key is not None and key in court_cache:
         crgb, cdep = court_cache[key]
     else:
@@ -198,7 +225,7 @@ def draw(f, V, K, cache_key=None):
     return (img * 255).astype(np.uint8)
 
 
-name = args.seat + (f"_bullet{args.bullet}" if args.bullet is not None else "") + f"_{args.player}_{args.mode}_v6"
+name = args.seat + (f"_bullet{args.bullet}" if args.bullet is not None else "") + f"_{args.player}_{args.mode}_v6" + ("_simnet" if args.net == "sim" else "")
 path = OUT / "renders" / f"{name}.mp4"
 wr = imageio.get_writer(path, fps=FPS, codec="libx264", quality=9, macro_block_size=2)
 for f in range(args.first, args.last + 1):
