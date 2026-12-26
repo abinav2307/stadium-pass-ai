@@ -7,10 +7,12 @@ a noisy skeleton against the images:
     covered by the body (views whose SAM 2 mask fell back to the loose mask count less for coverage),
   * the original 2D keypoints, robust and down-weighted,
   * one sub-frame time offset per camera (the cameras capture up to ~half a frame apart): camera c sees the
-    body at frame i + dt_c, so its silhouette is compared with the body interpolated to that instant,
+    body at frame i + dt_c. Offsets are MEASURED, not learned by gradient descent (which drifts to the limits
+    when the player moves slowly): after a first pose sweep, each camera's silhouette fit is scored for 9
+    candidate offsets over the frames with real motion, and an offset is kept only if it clearly improves it,
   * foot contact: the lowest point of the body may not go below the court, and is pulled onto it when close,
   * staying near the fused pose, smooth over time.
-Two sweeps: the first also learns the time offsets, the second refines poses with the offsets fixed.
+Sweep 1 refines poses with no offsets; the offsets are then measured; sweep 2 refines poses with them.
 
 In:  out/body/poses.npz, out/sam3d/*.npz, play1_full/<masks>/camXX/*.png
 Out: out/body/poses_v8.npz (same format), out/body/time_offsets.json, out/body_v8_check/*.jpg
@@ -35,6 +37,7 @@ ap.add_argument("--masks", default=os.environ.get("SP_MASKS", "masks_sam2b"))
 ap.add_argument("--iters", type=int, default=300)
 ap.add_argument("--chunk", type=int, default=24)
 ap.add_argument("--max-offset", type=float, default=0.5, help="largest time offset, in frames")
+ap.add_argument("--min-gain", type=float, default=0.03, help="keep an offset only if it lowers that camera's silhouette cost by this share")
 ap.add_argument("--out", default=str(ROOT / "out"))
 args = ap.parse_args()
 OUT = Path(args.out); (OUT / "body_v8_check").mkdir(parents=True, exist_ok=True)
@@ -95,37 +98,54 @@ def shift(v, dt):
 
 
 vsub = torch.arange(0, 18439, 9, device=DEV)            # ~2,050 vertices for silhouettes
-toff = torch.zeros(C, device=DEV, requires_grad=True)
+toff = torch.zeros(C, device=DEV)
 final_theta = theta0.clone(); final_R = R0.clone(); final_T = T0.clone()
-offsets_seen = []
 t0 = time.time()
-for sweep, learn_dt in ((1, True), (2, False)):
+
+
+def chunk_masks(idx):
+    dmaps, samples, tights = [], [], []
+    for c, n in enumerate(names):
+        dm, sp, tw = [], [], []
+        for i in idx:
+            m, tight = load_mask(n, frames[i], c)
+            md = cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8))
+            dm.append(torch.tensor(cv2.distanceTransform((1 - md).astype(np.uint8), cv2.DIST_L2, 5), device=DEV))
+            core = cv2.erode(m.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            ys, xs = np.nonzero(core)
+            if len(xs) > 50:
+                k = np.random.choice(len(xs), 300, replace=len(xs) < 300)
+                sp.append(torch.tensor(np.stack([xs[k], ys[k]], 1), dtype=torch.float32, device=DEV) + 0.5)
+                tw.append(tight)
+            else:
+                sp.append(torch.zeros(300, 2, device=DEV)); tw.append(0.0)
+        dmaps.append(torch.stack(dm)); samples.append(torch.stack(sp)); tights.append(torch.tensor(tw, device=DEV))
+    return dmaps, torch.stack(samples), torch.stack(tights)
+
+
+def sil_cost(c, vc, dmaps, samples, tights):
+    """Per-frame silhouette cost of body vertices vc [B,N,3] in camera c."""
+    uv, z = project(Ks[c:c + 1], Vs[c:c + 1], vc)
+    Wc, Hc = WH[c]
+    g = torch.stack([uv[0][..., 0] / Wc * 2 - 1, uv[0][..., 1] / Hc * 2 - 1], -1)[:, :, None]
+    dist = F.grid_sample(dmaps[c][:, None], g, align_corners=False, padding_mode="border")[:, 0, :, 0]
+    has = (tights[c] > 0).float()
+    out = gm(dist, 6.0).mean(-1) * has
+    dd = torch.cdist(samples[c], uv[0][:, ::2])
+    cov = gm(dd.min(-1).values, 6.0).mean(-1) * tights[c]
+    return out, cov
+
+
+for sweep in (1, 2):
+    learn_dt = False
     for a in range(0, Fn, args.chunk):
         idx = list(range(max(0, a - 4), min(Fn, a + args.chunk + 4)))
         Bn = len(idx)
-        dmaps, samples, tights = [], [], []
-        for c, n in enumerate(names):
-            dm, sp, tw = [], [], []
-            for i in idx:
-                m, tight = load_mask(n, frames[i], c)
-                md = cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8))
-                dm.append(torch.tensor(cv2.distanceTransform((1 - md).astype(np.uint8), cv2.DIST_L2, 5), device=DEV))
-                core = cv2.erode(m.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-                ys, xs = np.nonzero(core)
-                if len(xs) > 50:
-                    k = np.random.choice(len(xs), 300, replace=len(xs) < 300)
-                    sp.append(torch.tensor(np.stack([xs[k], ys[k]], 1), dtype=torch.float32, device=DEV) + 0.5)
-                    tw.append(tight)
-                else:
-                    sp.append(torch.zeros(300, 2, device=DEV)); tw.append(0.0)
-            dmaps.append(torch.stack(dm)); samples.append(torch.stack(sp)); tights.append(torch.tensor(tw, device=DEV))
-        samples = torch.stack(samples); tights = torch.stack(tights)          # [C,B,300,2], [C,B]
+        dmaps, samples, tights = chunk_masks(idx)
         d_theta = (final_theta[idx, BODY] - theta0[idx, BODY]).clone().requires_grad_(True)
         r6 = matrix_to_rot6d(final_R[idx]).clone().requires_grad_(True)
         T = final_T[idx].clone().requires_grad_(True)
         groups = [{"params": [d_theta], "lr": 0.005}, {"params": [r6], "lr": 0.003}, {"params": [T], "lr": 0.003}]
-        if learn_dt:
-            groups.append({"params": [toff], "lr": 0.01})
         opt = torch.optim.Adam(groups)
         o = obs[idx].transpose(0, 1); wk = w_obs[idx].transpose(0, 1)
         for it in range(args.iters):
@@ -162,16 +182,46 @@ for sweep, learn_dt in ((1, True), (2, False)):
                 if a <= i < a + args.chunk:
                     final_theta[i] = theta0[i]; final_theta[i, BODY] += d_theta[k]
                     final_R[i] = rot6d_to_matrix(r6[k]); final_T[i] = T[k]
-            if learn_dt:
-                offsets_seen.append(toff.detach().clone())
         print(f"sweep {sweep} frames {frames[idx[0]]}-{frames[idx[-1]]}: outside {float(l_out):.3f} coverage {float(l_cov):.3f} "
               f"keypoints {float(l_kp):.3f} feet {float(fz.mean()) * 100:.1f} cm  offsets {[round(x, 2) for x in dt.tolist()]}  "
               f"{time.time() - t0:.0f}s", flush=True)
-    if learn_dt:
+    if sweep == 1:
+        # measure each camera's offset: score 9 candidates on frames where the body really moves
+        cand = torch.linspace(-args.max_offset, args.max_offset, 9, device=DEV)
+        score = torch.zeros(C, len(cand), device=DEV); wsum = torch.zeros(C, device=DEV)
         with torch.no_grad():
-            avg = torch.stack(offsets_seen).median(0).values
-            avg = avg - avg.median()                                          # only relative offsets matter
-            toff.copy_(avg)
+            for a in range(0, Fn, args.chunk):
+                idx = list(range(a, min(Fn, a + args.chunk)))
+                ctx = list(range(max(0, idx[0] - 1), min(Fn, idx[-1] + 2)))
+                v, _ = mhr_forward(mhr, shape, final_theta[ctx])
+                vw = torch.einsum("bij,bnj->bni", final_R[ctx], v[:, vsub]) + final_T[ctx][:, None]
+                motion = torch.cat([vw[1:] - vw[:-1], vw[-1:] - vw[-2:-1]]).norm(dim=-1).quantile(0.9, dim=-1)
+                inner = [ctx.index(i) for i in idx]
+                dm, sp, tg = chunk_masks(ctx)
+                mw = (motion > 0.02).float()                                    # > 2 cm per frame at the fast parts
+                for c in range(C):
+                    for k, dtc in enumerate(cand):
+                        o_, c_ = sil_cost(c, shift(vw, dtc), dm, sp, tg)
+                        score[c, k] += ((o_ + c_) * mw)[inner].sum()
+                    wsum[c] += mw[inner].sum()
+        base = score[:, len(cand) // 2]
+        best = score.argmin(1)
+        for c in range(C):
+            gain = float((base[c] - score[c, best[c]]) / base[c].clamp(min=1e-6))
+            if gain >= args.min_gain and wsum[c] >= 10:
+                k = int(best[c])
+                if 0 < k < len(cand) - 1:                                      # parabolic refinement between grid points
+                    y0, y1, y2 = score[c, k - 1], score[c, k], score[c, k + 1]
+                    den = float(y0 - 2 * y1 + y2)
+                    off = 0.5 * float(y0 - y2) / den if den > 1e-9 else 0.0
+                    step = float(cand[1] - cand[0])
+                    toff[c] = cand[k] + max(-0.5, min(0.5, off)) * step
+                else:
+                    toff[c] = cand[k]
+            else:
+                toff[c] = 0.0
+            print(f"  {names[c]}: offset {float(toff[c]):+.2f} frames (cost gain {gain * 100:.1f}%, "
+                  f"{int(wsum[c])} moving frames)", flush=True)
         print("time offsets (frames):", {n: round(float(x), 3) for n, x in zip(names, toff)}, flush=True)
 
 # ---------------- export ----------------
