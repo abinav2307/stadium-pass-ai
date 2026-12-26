@@ -27,11 +27,15 @@ ap.add_argument("--model", default="facebook/sam2.1-hiera-large")
 ap.add_argument("--first", type=int, default=0)
 ap.add_argument("--last", type=int, default=284)
 ap.add_argument("--out", default=str(ROOT / "out"))
+ap.add_argument("--min-ratio", type=float, default=0.30, help="SAM area / old-mask area, lower bound")
+ap.add_argument("--max-ratio", type=float, default=1.15)
+ap.add_argument("--core-cover", type=float, default=0.90, help="share of the old mask's core that SAM must cover")
+ap.add_argument("--tag", default="sam2")
 args = ap.parse_args()
 
 SRC = ROOT / "play1_full" / "masks"
-DST = ROOT / "play1_full" / "masks_sam2"
-OUT = Path(args.out); (OUT / "sam2_check").mkdir(parents=True, exist_ok=True)
+DST = ROOT / "play1_full" / os.environ.get("SP_SAM_OUT", "masks_sam2")
+OUT = Path(args.out); (OUT / f"{args.tag}_check").mkdir(parents=True, exist_ok=True)
 names = sorted(p.name for p in SRC.iterdir() if p.is_dir())
 
 
@@ -98,14 +102,31 @@ for n in names:
             pts.append([xx, yy]); cv2.circle(d, (int(xx), int(yy)), int(max(8, h * 0.18)), 0, -1)
         pred.set_image(img)
         masks, scores, _ = pred.predict(point_coords=np.array(pts, np.float32), point_labels=np.ones(len(pts), np.int32),
-                                        box=box, multimask_output=False)
-        sm = masks[0] > 0.5
+                                        box=box, multimask_output=True)
+        # v7b: the old masks carry a ~20 px border, so a correct tight SAM mask can be well under 0.55 of their area.
+        # Judge SAM by what it must contain instead: the old mask's core (pixels far from its edge) and the prompts.
         r = max(6, int(0.06 * max(w, h)))
-        sm &= grow(pc, r)                                     # never far outside the old mask
-        ratio = sm.sum() / max(1, pc.sum())
+        near = grow(pc, r)
+        core = dist > max(3.0, 0.25 * dist.max())
         new = old & ~player                                   # keep the ball / other blobs as they were
-        if 0.55 < ratio < 1.15:
-            new[Y0:Y1, X0:X1] |= sm; stats["sam"] += 1
+        best = None
+        for k in np.argsort(-np.asarray(scores)):
+            sm = (masks[k] > 0.5) & near
+            if sm.sum() == 0:
+                continue
+            kk, lab2, st2, _ = cv2.connectedComponentsWithStats(sm.astype(np.uint8), 8)
+            if kk > 2:                                        # keep the main piece and pieces touching the core
+                keep = np.zeros(kk, bool); keep[1 + int(np.argmax(st2[1:, cv2.CC_STAT_AREA]))] = True
+                for j in range(1, kk):
+                    keep[j] |= bool((core & (lab2 == j)).any())
+                sm = keep[lab2] & sm
+            ratio = sm.sum() / max(1, pc.sum())
+            cover = (sm & core).sum() / max(1, core.sum())
+            hits = all(sm[int(py), int(px)] for px, py in pts)
+            if args.min_ratio < ratio < args.max_ratio and cover >= args.core_cover and hits:
+                best = sm; break
+        if best is not None:
+            new[Y0:Y1, X0:X1] |= best; stats["sam"] += 1
         else:
             new |= player; stats["fallback"] += 1
         cv2.imwrite(str(DST / n / f"{f:06d}.png"), new.astype(np.uint8) * 255)
@@ -116,7 +137,7 @@ for n in names:
             for px, py in pts:
                 cv2.circle(vis, (int(px), int(py)), 6, (255, 255, 0), -1)
             sc = 640 / max(vis.shape[:2])
-            cv2.imwrite(str(OUT / "sam2_check" / f"{n}_{f:06d}.jpg"), cv2.resize(vis, None, fx=sc, fy=sc))
+            cv2.imwrite(str(OUT / f"{args.tag}_check" / f"{n}_{f:06d}.jpg"), cv2.resize(vis, None, fx=sc, fy=sc))
     print(f"{n} done  {time.time() - t0:.0f}s  {stats}", flush=True)
-json.dump(stats, open(OUT / "sam2_stats.json", "w"))
+json.dump(stats, open(OUT / f"{args.tag}_stats.json", "w"))
 print("masks written to", DST, stats)

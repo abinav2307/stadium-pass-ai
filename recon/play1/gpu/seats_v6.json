@@ -68,5 +68,18 @@
   ],
   "hfov_deg": 45,
   "note": "upper bowl at half court, facing the hoop"
+ },
+ "baseline_side": {
+  "eye": [
+   11.6,
+   5.5,
+   2.1
+  ],
+  "target": [
+   6.8,
+   0.0,
+   2.15
+  ],
+  "hfov_deg": 66
  }
 }
