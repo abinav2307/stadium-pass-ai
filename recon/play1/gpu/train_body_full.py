@@ -11,6 +11,7 @@ Output: out/<tag>/000000.pt ... (same format as before; render.py works unchange
 """
 import argparse
 import json
+import os
 import math
 import time
 from pathlib import Path
@@ -58,7 +59,7 @@ with torch.no_grad():
 torch.cuda.empty_cache()
 
 # ---------------- body ----------------
-B = np.load(OUT / "body" / "poses.npz")
+B = np.load(OUT / "body" / os.environ.get("SP_POSES", "poses.npz"))
 frames = [int(f) for f in B["frames"]]; Fn = len(frames)
 verts = torch.tensor(B["verts"], device=DEV)
 faces = torch.tensor(B["faces"], device=DEV).long()
@@ -75,7 +76,7 @@ VA = [valid[c].cpu().numpy() for c in range(C)]
 CROP = [[None] * C for _ in range(Fn)]          # (y0, x0, img uint8 [h,w,3], mask bool, region bool, outside bool, gain[3])
 for i, f in enumerate(frames):
     for c, n in enumerate(names):
-        m = cv2.imread(str(ROOT / "play1_full" / "masks" / n / f"{f:06d}.png"), 0) > 127
+        m = cv2.imread(str(ROOT / "play1_full" / os.environ.get("SP_MASKS", "masks") / n / f"{f:06d}.png"), 0) > 127
         ys, xs = np.nonzero(m)
         if len(xs) < 200:
             continue
@@ -178,14 +179,28 @@ opt = torch.optim.Adam([
 sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: 0.1 ** (s / args.steps))
 
 
-def player_gaussians(i):
-    R = axis_angle_to_matrix(d_rot[i]); ctr = verts[i].mean(0)
-    vi = (verts[i] - ctr) @ R.T + ctr + d_tr[i]
+# v8: per-camera sub-frame time offsets (frames). Camera c captured frame i at i + TOFF[c], so it is
+# compared with the body and ball interpolated to that instant.
+_toff_path = os.environ.get("SP_TOFF")
+TOFF = [float(json.load(open(_toff_path)).get(n, 0.0)) for n in names] if _toff_path else [0.0] * C
+
+
+def _lerp_frame(x, i, dt):
+    if dt == 0.0:
+        return x[i]
+    j = min(Fn - 1, i + 1) if dt > 0 else max(0, i - 1)
+    return x[i] + abs(dt) * (x[j] - x[i])
+
+
+def player_gaussians(i, dt=0.0):
+    vbase = _lerp_frame(verts, i, dt)
+    R = axis_angle_to_matrix(d_rot[i]); ctr = vbase.mean(0)
+    vi = (vbase - ctr) @ R.T + ctr + d_tr[i]
     fr, _, _ = face_frames(vi, faces)
     frm = fr[fid]
     mean = (bary[:, :, None] * vi[faces[fid]]).sum(1) + body["offset"].clamp(-0.1, 0.1)[:, None] * frm[:, 2]
     q = matrix_to_quat(frm.transpose(1, 2) @ quat_to_matrix(body["quat"]))
-    return {"means": torch.cat([mean, ball["local"] + ball_pos[i]]),
+    return {"means": torch.cat([mean, ball["local"] + _lerp_frame(ball_pos, i, dt)]),
             "quats": torch.cat([q, torch.tensor([1.0, 0, 0, 0], device=DEV).expand(NB, 4)]),
             "scales": torch.cat([body["scales"], ball["scales"]]),
             "opacities": torch.cat([body["opacities"], ball["opacities"]]),
@@ -211,7 +226,7 @@ def composite(c, rgb, depth, alpha, y0, x0, gain):
 t0 = time.time()
 for step in range(args.steps):
     i = int(torch.randint(Fn, (1,)))
-    p = player_gaussians(i)
+    p0 = player_gaussians(i) if not any(TOFF) else None
     l1s, ss, outs = [], [], []
     for c in range(C):
         cr = CROP[i][c]
@@ -219,6 +234,7 @@ for step in range(args.steps):
             continue
         y0, x0, img, m, region, outside, gain = cr
         img = img.to(DEV, non_blocking=True).float() / 255; region = region.to(DEV); outside = outside.to(DEV)
+        p = p0 if p0 is not None else player_gaussians(i, TOFF[c])
         rgb, depth, alpha = render_crop(p, c, y0, x0, img.shape[0], img.shape[1])
         comp, a = composite(c, rgb, depth, alpha, y0, x0, gain.to(DEV))
         w = region.float()[..., None]
