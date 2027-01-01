@@ -191,7 +191,7 @@ def player(f):
 
 def render(g, V, K, w, h, sh_degree, mode="classic"):
     out, alpha, _ = rasterization(**g, viewmats=V[None], Ks=K[None], width=w, height=h, sh_degree=sh_degree,
-                                  render_mode="RGB+ED", packed=False, near_plane=0.3, rasterize_mode=mode)
+                                  render_mode="RGB+ED", packed=False, near_plane=float(os.environ.get("SP_NEAR", "0.3")), rasterize_mode=mode)
     return out[0, ..., :3], out[0, ..., 3], alpha[0, ..., 0]
 
 
@@ -390,7 +390,7 @@ def draw(f, V, K, cache_key=None):
             nxt = player_raw_at(min(f + 1, args.last)); disp = nxt["means"] - praw["means"]
             g2 = dict(pg); g2["colors"] = disp
             out, al, _ = rasterization(**g2, viewmats=V[None], Ks=K[None], width=w, height=h, sh_degree=None,
-                                       render_mode="RGB", packed=False, near_plane=0.3, rasterize_mode="antialiased")
+                                       render_mode="RGB", packed=False, near_plane=float(os.environ.get("SP_NEAR", "0.3")), rasterize_mode="antialiased")
             vel = out[0] / al[0].clamp(min=1e-3)
         rgb = colour_from_cameras(f, V, K, rgb, dep, a, vel)
         body = praw["means"][:-NB]; wts = torch.sigmoid(praw["opacities"][:-NB])
