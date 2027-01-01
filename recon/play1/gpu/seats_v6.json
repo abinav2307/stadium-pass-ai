@@ -175,5 +175,47 @@
   ],
   "hfov_deg": 60,
   "note": "behind the basket, raised row, off to the side of the backboard (through the fence)"
+ },
+ "t2_open_mid": {
+  "eye": [
+   8.0,
+   16.0,
+   5.8
+  ],
+  "target": [
+   7.0,
+   0.0,
+   1.3
+  ],
+  "hfov_deg": 38,
+  "note": "open sideline, middle level row 9 (Tier 2 on the seat map)"
+ },
+ "t3_bb_mid": {
+  "eye": [
+   20.0,
+   0.5,
+   5.8
+  ],
+  "target": [
+   6.5,
+   0.0,
+   1.2
+  ],
+  "hfov_deg": 40,
+  "note": "behind the basket, middle level row 9 (Tier 3)"
+ },
+ "t3_bb_upper": {
+  "eye": [
+   26.3,
+   -1.0,
+   9.5
+  ],
+  "target": [
+   6.5,
+   0.0,
+   1.2
+  ],
+  "hfov_deg": 34,
+  "note": "behind the basket, upper level row 15 (Tier 3)"
  }
 }
