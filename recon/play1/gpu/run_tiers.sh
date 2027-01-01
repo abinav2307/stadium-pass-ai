@@ -17,8 +17,10 @@ python tier1.py --player $P --toff $T --name t1_holdout_cam04_to_cam03 --src cam
 python tier1.py --player $P --toff $T --name t1_cam07_up2p3 --src cam07 --shift 0,0,2.30 --crop 2560,1440 --roi 2050,980,3840,1240
 python tier1.py --player $P --toff $T --name t1_cam04_up2p2 --src cam04 --shift 0,0.40,2.20 --roi $R4
 export SP_MASKS=${SP_MASKS:-masks_sam2v12} SP_ERODE=3
-for s in open_key open_corner_r4 behind_basket; do
-  python render_v9.py --seat $s --mode real --player $P --net sim --tag tiers --toff $T
-done
+if [ -z "$SKIP_T2" ]; then                                       # SKIP_T2=1: Tier 1 only
+  for s in open_key open_corner_r4 behind_basket; do
+    python render_v9.py --seat $s --mode real --player $P --net sim --tag tiers --toff $T
+  done
+fi
 tar cf /workspace/results_tiers.tar out/tier1 out/renders/*_tiers_simnet.mp4 $(ls run_tiers.log 2>/dev/null)
 echo "== done: /workspace/results_tiers.tar =="

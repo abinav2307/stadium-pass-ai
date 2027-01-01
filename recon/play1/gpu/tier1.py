@@ -37,6 +37,7 @@ ap.add_argument("--roi", default="", help="x0,y0,x1,y1 in the source frame where
 ap.add_argument("--roi-holdout", default="", help="same, in the held-out camera's frame")
 ap.add_argument("--out", default=str(ROOT / "out"))
 ap.add_argument("--scene", choices=["model", "footage"], default="model")
+ap.add_argument("--no-clean-court", action="store_true", help="keep floaters in the court model")
 ap.add_argument("--masks", default=os.environ.get("SP_MASKS", "masks_sam2v12"), help="per-camera player masks (model scene)")
 ap.add_argument("--toff", default="", help="time offsets json (default out/body/time_offsets.json)")
 args = ap.parse_args()
@@ -63,6 +64,17 @@ print(f"{args.name}: footage from {args.src}, seat moved {base:.2f} m "
 # ---- scene: frozen court (net at rest; the real net is in the footage) + the fitted player for each frame
 court = torch.load(OUT / "court.pt")
 cp = activated({k: court[k].to(DEV) for k in ("means", "scales", "quats", "opacities", "sh0", "shN")}); SH = int(court["sh_degree"])
+if args.scene == "model" and not args.no_clean_court:
+    # floaters: stray Gaussians that only show from new viewpoints. Nothing static stands inside the playing
+    # volume except the hoop, so remove Gaussians floating above the court surface there, plus very large or
+    # large-and-faint ones (sky streaks). Open sky left behind is filled from the footage.
+    m_, sc_ = cp["means"], cp["scales"].max(-1).values; op_ = cp["opacities"].flatten()
+    inside_vol = (m_[:, 0].abs() < 10.4) & (m_[:, 1].abs() < 6.6) & (m_[:, 2] > 0.12) & (m_[:, 2] < 3.4)
+    hoop = (m_[:, 0] > 8.2) & (m_[:, 1].abs() < 1.4)
+    drop = (inside_vol & ~hoop) | (sc_ > 1.2) | ((op_ < 0.35) & (sc_ > 0.4))
+    cp = {k: (v[~drop] if torch.is_tensor(v) and v.dim() > 0 and v.shape[0] == drop.shape[0] else v) for k, v in cp.items()}
+    print(f"  court model cleaned: removed {int(drop.sum()):,} of {drop.shape[0]:,} Gaussians "
+          f"({int((inside_vol & ~hoop).sum()):,} floating over the court, {int(((sc_ > 1.2) | ((op_ < 0.35) & (sc_ > 0.4))).sum()):,} large/faint)", flush=True)
 TOFF_P = Path(args.toff) if args.toff else OUT / "body" / "time_offsets.json"
 toff = json.load(open(TOFF_P)) if TOFF_P.exists() else {}
 TS = float(toff.get(args.src, 0.0))
@@ -179,7 +191,7 @@ for i, f in enumerate(frames):
             sol = torch.linalg.lstsq(A, prgb[:, c_:c_ + 1]).solution.flatten()
             gain[c_] = sol[0].clamp(0.6, 1.6); off[c_] = sol[1].clamp(-0.2, 0.2)
         print(f"  court colour matched to {args.src}: gain {[round(float(x), 3) for x in gain]}, offset {[round(float(x), 3) for x in off]}", flush=True)
-        crgb_m = ((crgb * gain + off).clamp(0, 1) * 255)
+        crgb_m = ((crgb * gain + off * ca[..., None]).clamp(0, 1) * 255)      # gsplat colour is premultiplied by coverage
         scd = torch.where(sca > 0.5, scd, torch.full_like(scd, 1e6))
     prgb_t, pd, pa = render(pl, Vt, Kt, Wt, Ht, 0)
     pmask = (pa > 0.5).float()[None, None]
@@ -221,7 +233,14 @@ for i, f in enumerate(frames):
         pcol = torch.where(pl_hidden[..., None], (prgb_t.clamp(0, 1) * 255) * gain + off * 255, col)
         alpha = torch.maximum(alpha, (pa > 0.5).float() * (~inside).float())       # outside the frame: model player
         pcol = torch.where(inside[..., None], pcol, (prgb_t.clamp(0, 1) * 255) * gain + off * 255)
-        bg = torch.where((sky & inside)[..., None], col, crgb_m)     # no court model there (open sky): real sky, moved at infinity
+        # where the court model is thin or empty (open sky, incl. around the ball), blend in the real sky moved at infinity
+        if i == 0:
+            Xi = dirs @ Vs[:3, :3].T; zi = Xi[..., 2].clamp(min=1e-4)
+            ui = Ks[0, 0] * Xi[..., 0] / zi + Ks[0, 2]; vi = Ks[1, 1] * Xi[..., 1] / zi + Ks[1, 2]
+            ins_i = (Xi[..., 2] > 0.05) & (ui >= 0) & (ui < Ws) & (vi >= 0) & (vi < Hs)
+            sky_col = sample(PLATE, ui, vi)                             # the camera's empty-court plate: no people in it
+            cov = torch.where(ins_i, ca.clamp(0, 1), torch.ones_like(ca))[..., None]
+        bg = crgb_m + sky_col * (1 - cov)
         col = pcol * alpha[..., None] + bg * (1 - alpha[..., None])
         layer = alpha
     img = col.clamp(0, 255).byte().cpu().numpy()
