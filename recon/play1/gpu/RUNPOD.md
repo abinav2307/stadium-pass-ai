@@ -36,3 +36,20 @@ Seats are in `seats.json`. Videos land in `out/renders/`.
 ## 7. Renders with real-camera colours (no retraining)
     python render_v5.py --seat courtside --mode real     # or --mode aa for anti-aliased only
     python render_v5.py --seat courtside --bullet 140 --mode aa
+
+## 8. v6–v9 (moving net, SAM 2 masks, per-frame pose, one-camera colours)
+    nohup bash run_v6.sh > run_v6.log 2>&1 &     # then run_v7.sh, run_v7b.sh, run_v8.sh, run_v9.sh in order
+`render_v9.py --seat <seat> --mode real --player player_v8 --net sim` is the current renderer.
+
+## 9. v10: SAM 2 masks judged on their own merits, then a retrain
+    nohup bash run_masks10.sh > run_masks10.log 2>&1 &   # masks only (~15 min), check out/sam2v10_stats.json
+    nohup bash run_v10.sh > run_v10.log 2>&1 &           # pose refit + player_v10 (keeps the v8 files)
+
+## 10. v11: keep the ball in the masks, retrain on the v10 pose
+    nohup bash run_v11.sh > run_v11.log 2>&1 &
+
+## 11. Tiers: Tier 1 views, hold-out test, raised views, Tier 2 seats
+    SP_PLAYER=player_v11 SP_MASKS=masks_sam2v11 nohup bash run_tiers.sh > run_tiers.log 2>&1 &
+Tier 0 (re-framing one camera) runs on the laptop: `python local/tier0_seat.py cam04 seat_cam04.mp4`.
+
+Always start long runs with `nohup ... &` so a dropped web terminal doesn't stop them; follow with `tail -f <log>`.

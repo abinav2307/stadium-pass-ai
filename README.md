@@ -1,173 +1,89 @@
-# Stadium Pass AI: seat-mapping prototype
+# Stadium Pass AI: seat-specific views of a live game
 
-**Goal:** show that one 3D reconstruction of a venue can be rendered from any specific seat, so a team
-could sell unlimited, seat-priced virtual tickets beyond the arena's physical capacity.
+**Goal:** let a fan watch a game from a specific seat, so a team could sell seat-priced virtual tickets
+beyond the arena's physical capacity.
 
-This repository is the first working slice of that pipeline: a real Gaussian Splat captured on a basketball
-court, lined up with real court measurements, and an agent that turns a seat request into an exact camera
-position for rendering.
+The approach is **real footage first**. Every seat is served by the cheapest method that still looks real:
+
+| Tier | What the seat gets | Where the pixels come from |
+| --- | --- | --- |
+| 0 | One camera's footage, re-framed | Real footage |
+| 1 | One camera's footage moved to a nearby seat using depth | Real footage; geometry from the 3D model |
+| 2 | The 3D reconstruction, coloured from the best nearby camera | Real footage projected onto the model |
+| 3 | The model's own colours, or labelled AI fill where no camera saw | Model / generative (labelled "AI-enhanced") |
+
+A seat qualifies for Tier 1 when the move from the nearest camera stays within about 2.5 px of error and
+20 degrees of angle. Reconstruction is only spent where no camera is close enough. See
+[CHANGELOG.md](CHANGELOG.md) for how the project got here.
+
+## Pipeline
 
 ```
 "Section 112, Row F"
         |
    Claude (vision) reads the seating chart + request, chooses the seat and the tools to call
         |
-   Tool 1  seats.py    section / row / seat  ->  eye position + look-at point (court meters)
-   Tool 2  align.py    court meters          ->  scan coordinates (fitted from measured landmarks)
-   Tool 3  colmap.py   camera pose           ->  COLMAP images.txt, imported into SuperSplat
-        |
-   SuperSplat renders that seat's view  ->  `verify` asks Claude whether the render matches the seat
+   seats.py    section / row / seat  ->  eye position + look-at point (court meters)
+   align.py    court meters          ->  scan coordinates (fitted from measured landmarks)
+   colmap.py   camera pose           ->  camera files for rendering
 ```
-
-The second slice, in progress, adds motion: eight synced tripod cameras film a real play, and the same
-seat cameras render it as video.
 
 ```
 8 tripod clips + handheld walk-around
         |
-   capture/sync.py       clap/dribbles + flash + timecode  ->  per-camera offsets (sub-millisecond)
+   capture/sync.py       sound + flash + timecode  ->  per-camera offsets
    capture/frames.py     synced frames per camera, empty-court plates, sharp walk-around stills
-   capture/calibrate.py  COLMAP  ->  tripod positions, placed in court meters with align.py
-   capture/masks.py      player masks from each camera's empty-court plate
+   capture/calibrate.py  COLMAP  ->  tripod positions in court meters
         |
-   [GPU] train court splat once, then the player frame by frame
+   [GPU] court as a Gaussian splat (gsplat), once
+   [GPU] SAM 3D Body per camera -> one MHR body per frame -> Gaussians bound to the body
+   [GPU] SAM 2.1 masks, per-frame pose refinement, player training
         |
-   paths.py + render.py  fixed seat or bullet-time camera  ->  one MP4 per seat
+   Tier 0 / Tier 1 / Tier 2 renders per seat  ->  one MP4 per seat, plus bullet time
 ```
 
----
+## Current state
 
-## Status (as of December 10, 2026)
+- **Capture:** 8 tripod cameras (5 GoPro HERO12 Black, 3 HERO10 Black) and an iPhone walk-around on a park
+  court; Play 1 is 285 frames. Cameras are synced by sound to within 2–12 ms and calibrated to 0.62 px.
+- **Court:** a Gaussian splat trained with gsplat, 26–32 dB PSNR against the real cameras.
+- **Player:** an MHR body with 148,096 Gaussians bound to it, pose refined per 24-frame chunk, trained on
+  SAM 2.1 masks (v10/v11), coloured from the single best real camera at render time.
+- **Tiers:** Tier 0 clips for five camera seats; Tier 1 with a hold-out test against a real camera; Tier 2
+  seats on both sides and behind the basket.
 
-| Stage | Status |
-| --- | --- |
-| Reference footage of real seat views (Chase Center) | Done: 7 phone clips, 4 distinct seat views |
-| 3D capture of a court | Done: Polycam Gaussian Splat, about 1.9 million Gaussians |
-| Court measured on site | Done: 69.1 ft x 43.8 ft (21.06 m x 13.35 m) |
-| Scan lined up with court coordinates | Done: 5 landmarks, about 17 cm average error |
-| Seat-mapping agent and geometry tools | Done |
-| Seat renders in SuperSplat, 2:45 demo video | Done (Nov 25) |
-| Multi-camera capture code: GoPro chapter joining, sync, frames, plates, masks, calibration (one lens model per camera model), seat and bullet-time paths | Done, tested on generated clips; 43 tests passing |
-| Shoot with 8 tripod cameras (5 GoPro HERO12 Black, 3 HERO10 Black; see `data/capture_rig.json`) | Done (Dec 6): 9 plays, all 8 cameras synced to within a frame |
-| Calibration: all 8 tripods placed in court meters | Done: 0.6 px reprojection error, 6.7 cm court fit |
-| Court as a 3D Gaussian splat, trained on a rented RTX 5090 | Done: 26-32 dB PSNR against the real cameras |
-| Player, frame by frame (Play 1, 285 frames) | Done. Body-model player (v4c, full resolution) with real-camera colouring (v5b) is what the demo update uses; earlier versions v1–v3 are kept for comparison |
-| Rendered seat videos and bullet time of a real play | Done for Play 1 |
-| Body-model player (v4): SAM 3D Body + MHR, gaussians bound to the body | Done: one solid player across all 285 frames, no per-frame speckle |
-| Ball tracked in 3D through the shot (v4c) | Done: release, rim, drop |
-| Full-resolution training (native 2.7K / 4K, crops around the player) | Done: cleaner surfaces, correct ball colour |
-| Rendering with real-camera colours near the cameras (v5) | Done: courtside and corner close to real footage; far angles fall back to the learned model |
+## Seat coverage on this rig
+
+For a sample three-level seating bowl along the open sideline and behind the basket, about 290 of 432
+sideline seats qualify for Tier 1 with the current 8 cameras. Higher seats and seats behind the basket fall
+to Tier 2 or 3. Raising cameras by about 2 m brings raised seats into Tier 1.
 
 ---
 
-## Build log
-
-### 1. Real seat views as ground truth
-Seven phone clips filmed at Chase Center (Golden State Warriors) across two games, covering courtside,
-lower bowl and an elevated corner about 20 rows up. They show how differently one game looks from
-different seats, which is the product's core promise, and serve as the reference the reconstructions
-are compared against.
-
-### 2. Ruled out broadcast and highlight footage
-Public NBA and YouTube footage was considered and rejected for two reasons:
-- **Technical:** a broadcast shows one moving camera at a time, while rebuilding a new viewpoint needs
-  several synchronized cameras at known positions.
-- **Rights:** game footage belongs to the league and its broadcast partners.
-
-All footage used here was shot by the founder.
-
-### 3. Capturing a court in 3D
-A public park court, with one person holding a still basketball pose as the "player."
-
-| Attempt | Method | Result |
-| --- | --- | --- |
-| 1 | Scaniverse, continuous video walk-around at seated, standing and overhead heights | On-device splat built and shared for review; not sharp enough |
-| 2 | Overlapping still photos, Gaussian Splat trained in the cloud by Polycam | **Two usable splats.** The better one was kept |
-
-The kept scan was exported as a Splat PLY (461 MB, about 1.9 million Gaussians), which is not the same
-as an ordinary point-cloud PLY. It was checked in SuperSplat Editor v3.7 (browser-based, local only, not
-published). Rendered views from new angles stay sharp on the subject and the court lines; stray "floater"
-splats in the sky have been identified for cleanup.
-
-### 4. Measuring the court and lining up the scan
-The scan has its own arbitrary scale and orientation. To place a seat accurately, court coordinates
-(meters) have to be mapped into scan coordinates.
-
-- **Court size,** measured on site: 21.06 m x 13.35 m.
-- **Landmarks** read in SuperSplat with its Sphere Selection tool: the rim (the average of its left and
-  right edges) and the four corners of the lane. See `data/landmarks.json`.
-- **Fit:** a least-squares similarity transform (scale, rotation, translation; Umeyama, 1991) in
-  `align.py`.
-
-**Cross-checks on the measurements**
-
-| Check | Result |
-| --- | --- |
-| Rim equidistant from both free-throw line ends | 1.559 vs 1.559 scan units |
-| Free-throw line at right angles to the lane | Confirmed (dot product ~0) |
-| Scale from rim height vs. scale from lane width | 0.326 vs 0.326 units per meter |
-| Lane width worked out from the scan | **3.66 m (12-ft lane),** not the NBA's 4.88 m |
-| Court "up" maps to scan "up" | (-0.005, 1.000, 0.002) |
-| Average landmark error | **17 cm** (6.7 cm without the weakest point) |
-| Same fit with left and right swapped | 2.9 m error, so the labelling is confirmed correct |
-
-The weakest landmark is the far baseline corner, which sits near the edge of the captured area. It's kept
-for now and will be re-measured.
-
-### 5. The seat-mapping agent
-Built and tested before the capture, so the pipeline could be checked end to end in court coordinates.
-See "Design decisions" below.
-
-### 6. Seat renders and the first demo video (November 25)
-The agent's camera files were imported into SuperSplat and rendered from three seats around the park court,
-then cut into a 2:45 demo next to the Chase Center footage. Two fixes came out of testing: SuperSplat
-displays the scan rotated 180 degrees (now undone in `align.undo_viewer_rotation`), and seat cameras aimed
-at the rim showed mostly sky, so free-throw look-at points were added.
-
-### 7. Multi-camera capture pipeline (November 28)
-A single scan is a frozen moment. To show a moving play, eight action cameras on tripods ring a half court.
-This code takes their clips from the card to synced, masked frames ready for training, and places every
-tripod in court meters. It was written before the shoot and tested on generated clips with known start
-times, claps and a flash, so problems show up in the tests rather than on the day.
-
-### 8. Shoot and Play 1 reconstruction (December 6-7)
-Eight tripod cameras and an iPhone walk-around at a park court; nine plays. The code that took it from
-memory cards to seat videos is under `recon/`:
-- **Sync:** sound onsets cross-correlated between cameras, refined on about 30 sharp sounds. Two GoPros
-  dropped audio packets, which showed up as fake drift; re-extracting the audio with gaps filled fixed it.
-  All 8 cameras agree to within 2-12 ms.
-- **Calibration:** 270 iPhone stills plus one empty-court frame per tripod in one COLMAP run (277 images,
-  0.62 px error). One HERO12 had been left in its wide fisheye lens mode and only placed via a fisheye
-  model and PnP. Court axes from the rim, free-throw and baseline corners clicked in two cameras.
-- **Masks:** each frame against that camera's empty-court plate, then a 3D cross-check: a 10 cm voxel
-  only counts as the player if nearly every camera that sees it agrees. That removes moving trees and
-  people walking outside the fence, and keeps the ball in flight.
-- **Court:** gsplat, the cameras fixed at their calibrated poses, a learned colour correction per image.
-- **Player:** frame by frame on top of the frozen court, laid over each camera's plate. v1 let the
-  gaussian count run away (up to 1.5 M) and looked like coloured noise from new angles; v2 capped and
-  pruned it and is what the demo update uses; v3 loosened it again and got noisier.
-- **v4 (written, not yet run):** Meta's SAM 3D Body estimates the body in each camera; the 8 estimates are
-  fused into one MHR body per frame in court meters; one set of gaussians is bound to the body's
-  triangles and trained on all 285 frames x 8 cameras at once. The fusion step recovers a known
-  synthetic pose to 1-4 cm from noisy single-camera guesses.
-
-### 9. Body model, ball tracking and real-camera colours (December 7-10)
-- **v4 ran on a GPU:** SAM 3D Body found the player in all 8 cameras on all 285 frames; fusing the 8
-  estimates put the body on the court to within a few cm (feet 3.9 cm above the surface). One set of
-  gaussians bound to the body removed the per-frame speckle of v1-v3.
-- **Ball (v4b, v4c):** looking for the ball in what the body model doesn't explain failed during the
-  shot. The 3D mask cross-check from the start of the project finds it cleanly in flight (frames
-  116-163: release at ~2.6 m, rolling on the rim at ~3.3 m, dropping), so that track now anchors it.
-- **Full resolution:** frames re-extracted at the cameras' native size; training renders crops around
-  the player. Cleaner, with the right ball colour, but not much sharper: training views alone can't
-  add detail where pose and clothing vary.
-- **Real-camera colours (v5, v5b):** at render time, each player pixel is placed in 3D and coloured from
-  the synced real frames that see it from a similar angle (depth test, mask test, angle weighting),
-  rendered anti-aliased at 2x and shrunk. Courtside and corner views now look close to the footage.
-  At angles far from every camera the masks' generous edges let background colour in around the
-  head; those shots use the anti-aliased render without real colours for now.
-
 ---
+
+## Known limitations
+
+- **Face, hands and clothing are soft.** Faces cover only 33–50 px in the cameras; hands move fast; the
+  player has one fixed appearance with no clothing layer, so wrinkles are flattened.
+- **Cameras aren't triggered together.** Free-running GoPros leave each camera up to half a frame from the
+  shared moment (worst pair about 12 ms), which smears fast motion. Rolling shutter and hand-set exposure
+  add to it.
+- **Eight cameras is sparse,** and none are higher than about 2.2 m, so high seats rely on reconstruction.
+- **Pose is refined per chunk, not per frame,** so fast limbs lag.
+- **The net is simulated,** not reconstructed.
+- **The `recon/` scripts are as they were run.** Paths point at the RunPod volume and the capture laptop;
+  they document the process rather than install as a package.
+- **The seating chart is a demo layout** around a park court, not a real arena chart.
+
+## Next steps
+
+1. Per-frame pose fitting with RTMPose keypoints and temporal smoothing.
+2. Capture: triggered, global-shutter cameras with matched exposure; 12–16 cameras; a short T-pose or
+   A-pose scan of each player before the play; ChArUco boards for calibration.
+3. A clothing layer on top of the body.
+4. More than one player: identity tracking, one body per player, occlusion-aware fitting.
+5. Fold the `recon/` scripts into the `stadium_pass` package and its tests.
 
 ## Design decisions
 
@@ -192,61 +108,23 @@ memory cards to seat videos is under `recon/`:
 - **Seats stay inside the captured area.** Row heights are capped at the highest point captured (about
   2.4 m), because a splat looks right only near the angles it was captured from.
 
----
-
-## Known limitations
-
-- **The player is softer away from the cameras.** Near the 8 cameras, real-camera colours make him look
-  like the footage; elsewhere the learned colours are smoother and less detailed. A pose-driven
-  appearance model and a cross-camera colour check are the next steps.
-- **High seats look smeared.** Nothing was filmed from above about 2 m, so upper-bowl views are rough.
-- **The `recon/` scripts are as they were run.** Some paths point at the machines they ran on (the
-  RunPod volume, the capture laptop); they document the process rather than install as a package yet.
-- **Eight cameras is sparse.** Fast, small things (the ball, hands) will be the softest parts of a render.
-- **Fence placement.** On this court, a fence sits just behind the baselines, so the baseline sections
-  fall outside the captured area. Demo seats will be chosen along the sidelines and inside the fence.
-- **The seating chart is a demo layout** around a park court, not a real arena chart.
-- **Seat position along a row** is set as a fraction (0 to 1), not a seat number, and 0 means the
-  lower-numbered end on the court axis rather than the fan's left.
-- **The 3D reconstruction itself** comes from Polycam. This project's own code covers seat mapping,
-  alignment, camera generation and render checking.
-
-## Next steps
-
-1. Cross-camera colour check, so the real-camera colours also work for the bullet-time orbit.
-2. Pose-driven appearance (a small network from the skeleton to per-gaussian corrections); SAM 3 masks.
-3. Play 9 (a miss, a rebound and a make) with the same pipeline.
-4. Fold the `recon/` scripts into the `stadium_pass` package and its tests.
-5. Later: live reconstruction.
-
----
-
 ## Project layout
 
 | Path | What it is |
 | --- | --- |
-| `src/stadium_pass/seats.py` | Tool 1: seat to court position |
-| `src/stadium_pass/align.py` | Tool 2: line the court up with a scan |
-| `src/stadium_pass/colmap.py` | Tool 3: write camera files |
+| `src/stadium_pass/seats.py` | Seat to court position |
+| `src/stadium_pass/align.py` | Line the court up with a scan |
+| `src/stadium_pass/colmap.py` | Write camera files |
 | `src/stadium_pass/pipeline.py` | Connects the three tools; adds the head drift |
 | `src/stadium_pass/paths.py` | Camera paths over time: a fixed seat for a play, or bullet time between seats |
 | `src/stadium_pass/render.py` | Reads splat .ply files and renders camera paths with gsplat (GPU) |
-| `src/stadium_pass/capture/sync.py` | Lines up the tripod clips: sound, flash, timecode |
-| `src/stadium_pass/capture/frames.py` | Synced frames per camera, empty-court plates, walk-around stills, MP4 encode |
-| `src/stadium_pass/capture/masks.py` | Player masks from each camera's empty-court plate |
-| `src/stadium_pass/capture/calibrate.py` | Runs COLMAP; places tripods in court meters |
-| `src/stadium_pass/capture/gopro.py` | Joins GoPro's split recordings into one clip per camera |
-| `src/stadium_pass/capture/media.py` | ffmpeg/ffprobe wrappers |
-| `data/capture_rig.json` | The 8 tripod cameras: model, lens group, spot, height |
-| `src/stadium_pass/agent.py` | Claude agent loop, logging, render check |
-| `src/stadium_pass/chart.py` | Draws the seating chart image Claude reads |
-| `src/stadium_pass/__main__.py` | Command line |
-| `data/park_seating.json` | Measured court size, rows and sections |
+| `src/stadium_pass/capture/` | GoPro chapter joining, sync, frames, plates, masks, COLMAP calibration |
+| `src/stadium_pass/agent.py`, `chart.py`, `__main__.py` | Claude agent loop, seating chart, command line |
+| `data/` | Capture rig, seating layout, measured landmarks |
 | `recon/calibration/` | Walk-around + tripod calibration (COLMAP), court alignment, and their results |
-| `recon/play1/local/` | CPU steps on the capture laptop: frame extraction, masks, 3D mask cross-check |
-| `recon/play1/gpu/` | RunPod steps: lens correction, court and player training (v2, v4), seat and bullet-time renders; see `RUNPOD.md` |
-| `data/landmarks.json` | Measured landmarks: court and scan positions |
-| `tests/` | 43 tests (geometry, alignment, camera files, agent loop, sync, frames, masks, calibration, paths, splat reading); none call the API. Capture tests generate fake clips with ffmpeg |
+| `recon/play1/local/` | CPU steps on the capture laptop: frames, masks, 3D mask cross-check, ball track, Tier 0 re-framing |
+| `recon/play1/gpu/` | RunPod steps: court and player training, masks, pose refinement, renders, Tier 1; see `RUNPOD.md` |
+| `tests/` | 43 tests (geometry, alignment, camera files, agent loop, sync, frames, masks, calibration, paths, splat reading); none call the API |
 
 ## Setup
 
@@ -320,9 +198,10 @@ build log.
 
 ## Third-party software
 
-gsplat (Apache 2.0) does the splatting; no Inria Gaussian Splatting code is used. v4 uses Meta's MHR body
-model (Apache 2.0) and SAM 3D Body (Meta SAM License, which allows commercial use; weights are downloaded
-by the user, not redistributed here). COLMAP/pycolmap (BSD) for calibration.
+gsplat (Apache 2.0) does the splatting; no Inria Gaussian Splatting code is used. The body model is Meta's
+MHR (Apache 2.0) with SAM 3D Body (Meta SAM License, which allows commercial use); masks use SAM 2.1
+(Apache 2.0). Model weights are downloaded by the user, not redistributed here. COLMAP/pycolmap (BSD) for
+calibration. No footage, frames or trained models are in this repository.
 
 ## License
 
