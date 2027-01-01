@@ -229,7 +229,7 @@ for i, f in enumerate(frames):
         mk = torch.from_numpy(cv2.resize(mk, (Ws // DS, Hs // DS), interpolation=cv2.INTER_AREA)).to(DEV).float() / 255
         alpha = sample(mk[..., None], u / DS, v / DS)[..., 0] * (grow & inside & (~sky)).float()
         # player pixels hidden in this camera (self-occlusion) keep the real silhouette but take the model's colour
-        pl_hidden = grow & (z > dm * 1.03 + 0.12)
+        pl_hidden = grow & (pa > 0.5) & (z > dm * 1.03 + 0.12)        # only inside the model's silhouette (it has no colour outside)
         pcol = torch.where(pl_hidden[..., None], (prgb_t.clamp(0, 1) * 255) * gain + off * 255, col)
         alpha = torch.maximum(alpha, (pa > 0.5).float() * (~inside).float())       # outside the frame: model player
         pcol = torch.where(inside[..., None], pcol, (prgb_t.clamp(0, 1) * 255) * gain + off * 255)

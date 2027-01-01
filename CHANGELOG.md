@@ -15,6 +15,7 @@ for a stated reason, and the result of each fed the next.
 - Floaters in the court model (stray Gaussians over the playing area, very large or large-and-faint ones) are
   removed for Tier 1, and where the model is thin or empty the camera's empty-court plate fills in the sky.
   First run: hold-out against a real camera rose from about 15 dB to 24 dB (SSIM 0.46 to 0.80).
+  Raised views (about 2 m up) still show sky haze and streaks: no camera saw the court model from that height.
 - The behind-the-basket Tier 2 seat moved back, up and to the side of the backboard.
 
 ## v12: the ball tracked on every frame
