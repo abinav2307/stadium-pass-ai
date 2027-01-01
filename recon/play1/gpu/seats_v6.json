@@ -133,5 +133,47 @@
    0.318
   ],
   "hfov_deg": 60
+ },
+ "open_key": {
+  "eye": [
+   7.6,
+   8.4,
+   1.6
+  ],
+  "target": [
+   7.2,
+   0.0,
+   1.4
+  ],
+  "hfov_deg": 62,
+  "note": "open side, level with the key, front row"
+ },
+ "open_corner_r4": {
+  "eye": [
+   9.8,
+   10.8,
+   2.9
+  ],
+  "target": [
+   7.4,
+   0.0,
+   1.3
+  ],
+  "hfov_deg": 58,
+  "note": "open side corner, row 4"
+ },
+ "behind_basket": {
+  "eye": [
+   11.0,
+   -2.0,
+   1.9
+  ],
+  "target": [
+   6.8,
+   0.3,
+   1.5
+  ],
+  "hfov_deg": 64,
+  "note": "behind the basket, front row"
  }
 }
