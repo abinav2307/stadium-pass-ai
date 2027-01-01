@@ -99,8 +99,9 @@ for i, f in enumerate(frames):
 print(f"crops ready in {time.time() - t0:.0f}s")
 
 # ---------------- ball: flight track (authoritative) + earlier run's positions elsewhere ----------------
-track = np.load(ROOT / "play1" / "ball_track.npy")[frames]
-fly = torch.tensor(~np.isnan(track[:, 0]), device=DEV)
+track = np.load(os.environ.get("SP_BALL_TRACK", str(ROOT / "play1" / "ball_track.npy")))[frames]   # full track if given
+fly = torch.tensor(~np.isnan(track[:, 0]), device=DEV)      # frames whose ball position is anchored
+cfly = torch.tensor(~np.isnan(np.load(ROOT / "play1" / "ball_track.npy")[frames][:, 0]), device=DEV)   # colour: flight only
 ball_c = torch.zeros(Fn, 3, device=DEV)
 prev_dir = OUT / args.init_ball
 for i, f in enumerate(frames):
@@ -115,7 +116,7 @@ print(f"ball: {int(fly.sum())} flight frames anchored, others from {args.init_ba
 # ball colour from what the cameras saw at the ball centre during flight
 with torch.no_grad():
     samples = []
-    for i in torch.nonzero(fly).flatten().tolist():
+    for i in torch.nonzero(cfly).flatten().tolist():
         for c in range(C):
             if CROP[i][c] is None:
                 continue
@@ -248,7 +249,7 @@ for step in range(args.steps):
         + (((ball_pos - ball_c) ** 2).sum(1) * fly_w).mean() * 100
     loss = 0.8 * torch.stack(l1s).mean() + 0.2 * (1 - torch.stack(ss).mean()) + torch.stack(outs).mean() + reg
     opt.zero_grad(set_to_none=True); loss.backward()
-    if not bool(fly[i]):
+    if not bool(cfly[i]):
         ball["sh0"].grad = None            # ball colour only from frames where it's in the air
     opt.step(); sched.step()
     if step % 1000 == 0 or step == args.steps - 1:

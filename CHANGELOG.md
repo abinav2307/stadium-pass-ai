@@ -3,13 +3,35 @@
 Newest first. Version numbers (v1–v11) refer to the Play 1 player reconstruction; each one changed one thing
 for a stated reason, and the result of each fed the next.
 
+## Tier 1 with the court from the model
+
+- Moving the whole frame by depth worked for small moves (0.3 m) but broke for 1–2 m and raised seats: the court
+  model has no reliable depth for thin structures (hoop, pole, fence) or distant scenery, so they doubled or
+  smeared, and a hold-out test against a real camera scored only about 16 dB.
+- `tier1.py --scene model` (now the default) moves only the player's and ball's pixels, cut out with the source
+  camera's own SAM 2 mask so the silhouette is real, and draws the court, hoop, fence and scenery from the court
+  reconstruction, colour-matched to that camera on its empty-court plate. Open sky still comes from the footage.
+  `--scene footage` keeps the earlier behaviour.
+- The behind-the-basket Tier 2 seat moved back and up (it was under the hoop facing away).
+
+## v12: the ball tracked on every frame
+
+- The earlier ball track covered the flight only; elsewhere the ball position was a guess near the body. v11's
+  masks therefore put the ball in the wrong place while it was held or dribbled, and training faded it out.
+- `ball_track_full.py` finds the ball in each camera (pixels that differ in colour from the empty court, outside
+  the SAM 2 person mask, near the player, of ball size), triangulates it where at least two cameras agree, drops
+  jumps, fills short gaps and keeps the flight track. Result: all 285 frames, typically 4 cameras, about 4 px error.
+- `add_ball_masks.py --track` adds a disc at the tracked ball to the masks; `train_body_full.py` anchors the ball
+  to the full track (`SP_BALL_TRACK`) while still learning its colour from flight frames only (`run_v12.sh`).
+- The ball now follows the real dribble; it is sharpest at seats near the cameras that see it best.
+
 ## Tiered rendering: real footage first
 
 - **Tier 0** (`recon/play1/local/tier0_seat.py`): one real camera's footage, re-framed around the action.
   Tracks the player, keeps the hoop in frame and blurs passers-by found against the empty-court plate.
 - **Tier 1** (`recon/play1/gpu/tier1.py`): one real camera's pixels moved to a nearby seat. Depth comes from
-  the court splat and the fitted player; colours always come from the footage (hidden areas from the
-  empty-court plate, areas outside the source frame from the model). Reports the shift, an error estimate
+  the court splat and the fitted player; in this first version every colour came from the footage (hidden
+  areas from the empty-court plate, areas outside the source frame from the model). Reports the shift, an error estimate
   in pixels and where each pixel came from. A hold-out mode renders one real camera's view from another and
   scores it against the real footage (PSNR, SSIM).
 - **Tier 2 seats** on the open side and behind the basket (`open_key`, `open_corner_r4`, `behind_basket` in

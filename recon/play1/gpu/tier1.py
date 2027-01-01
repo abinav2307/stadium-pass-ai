@@ -1,9 +1,13 @@
-"""Tier 1 seat views: move one real camera's footage to a nearby seat using depth (no AI, no learned colour).
+"""Tier 1 seat views: move one real camera's pixels of the player to a nearby seat using depth.
 
-For every pixel of the new seat we find the 3D point it sees (depth from the reconstructed court + the
-fitted body for this frame), look that point up in ONE real camera's frame and copy the real pixel.
-Where the point was hidden behind the player in that camera, the colour comes from the same camera's
-empty-court plate. Only pixels outside the camera's picture fall back to the reconstruction.
+--scene model (default): the player (and ball) come from ONE real camera's footage, moved by the fitted body's
+depth and cut out with that camera's SAM 2 mask, so the silhouette and every player pixel are real. The court,
+hoop, fence and scenery come from the court reconstruction, colour-matched to that camera. This avoids the
+doubled backboards and smeared background that moving the whole frame gave (the court model has no reliable
+depth for thin structures or distant scenery). Player pixels the camera could not see come from the model.
+
+--scene footage: the earlier version: every pixel is moved from the footage (hidden spots from the camera's
+empty-court plate, outside the frame from the model).
 
 With --holdout <cam>, the seat is placed exactly at another real camera and the result is written next to
 that camera's real footage, with PSNR/SSIM, to show how close Tier 1 gets to the real thing.
@@ -32,6 +36,9 @@ ap.add_argument("--crop", default="1920,1080")
 ap.add_argument("--roi", default="", help="x0,y0,x1,y1 in the source frame where passers-by walk (blurred)")
 ap.add_argument("--roi-holdout", default="", help="same, in the held-out camera's frame")
 ap.add_argument("--out", default=str(ROOT / "out"))
+ap.add_argument("--scene", choices=["model", "footage"], default="model")
+ap.add_argument("--masks", default=os.environ.get("SP_MASKS", "masks_sam2v12"), help="per-camera player masks (model scene)")
+ap.add_argument("--toff", default="", help="time offsets json (default out/body/time_offsets.json)")
 args = ap.parse_args()
 
 OUT = Path(args.out); R = OUT / "tier1"; R.mkdir(parents=True, exist_ok=True)
@@ -56,7 +63,8 @@ print(f"{args.name}: footage from {args.src}, seat moved {base:.2f} m "
 # ---- scene: frozen court (net at rest; the real net is in the footage) + the fitted player for each frame
 court = torch.load(OUT / "court.pt")
 cp = activated({k: court[k].to(DEV) for k in ("means", "scales", "quats", "opacities", "sh0", "shN")}); SH = int(court["sh_degree"])
-toff = json.load(open(OUT / "body" / "time_offsets.json")) if (OUT / "body" / "time_offsets.json").exists() else {}
+TOFF_P = Path(args.toff) if args.toff else OUT / "body" / "time_offsets.json"
+toff = json.load(open(TOFF_P)) if TOFF_P.exists() else {}
 TS = float(toff.get(args.src, 0.0))
 NB = 600
 def player_raw(f):
@@ -160,13 +168,25 @@ for i, f in enumerate(frames):
     if i == 0:
         crgb, cd, ca = render(cp, Vt, Kt, Wt, Ht, SH)
         Kd = Ks.clone(); Kd[:2] /= DS
-        _, scd, sca = render(cp, Vs, Kd, Ws // DS, Hs // DS, SH)
+        scrgb, scd, sca = render(cp, Vs, Kd, Ws // DS, Hs // DS, SH)
+        # colour-match the court model to this camera: per-channel gain/offset fitted on the empty-court plate
+        pls = cv2.resize(plate_np, (Ws // DS, Hs // DS), interpolation=cv2.INTER_AREA)[:, :, ::-1].copy()
+        plt_ = torch.from_numpy(pls).to(DEV).float() / 255
+        ok = (sca > 0.9).flatten(); mrgb = scrgb.reshape(-1, 3)[ok][::7]; prgb = plt_.reshape(-1, 3)[ok][::7]
+        gain = torch.ones(3, device=DEV); off = torch.zeros(3, device=DEV)
+        for c_ in range(3):
+            A = torch.stack([mrgb[:, c_], torch.ones_like(mrgb[:, c_])], 1)
+            sol = torch.linalg.lstsq(A, prgb[:, c_:c_ + 1]).solution.flatten()
+            gain[c_] = sol[0].clamp(0.6, 1.6); off[c_] = sol[1].clamp(-0.2, 0.2)
+        print(f"  court colour matched to {args.src}: gain {[round(float(x), 3) for x in gain]}, offset {[round(float(x), 3) for x in off]}", flush=True)
+        crgb_m = ((crgb * gain + off).clamp(0, 1) * 255)
         scd = torch.where(sca > 0.5, scd, torch.full_like(scd, 1e6))
-    _, pd, pa = render(pl, Vt, Kt, Wt, Ht, 0)
+    prgb_t, pd, pa = render(pl, Vt, Kt, Wt, Ht, 0)
     pmask = (pa > 0.5).float()[None, None]
-    grow = F.max_pool2d(pmask, 9, 1, 4)[0, 0] > 0
+    G = 21 if args.scene == "model" else 9                          # model scene: wider band so the real silhouette fits
+    grow = F.max_pool2d(pmask, G, 1, G // 2)[0, 0] > 0
     pd_far = torch.where(pa > 0.5, pd, torch.full_like(pd, 1e6))
-    pd_grow = -F.max_pool2d(-pd_far[None, None], 9, 1, 4)[0, 0]
+    pd_grow = -F.max_pool2d(-pd_far[None, None], G, 1, G // 2)[0, 0]
     sky = (ca < 0.5) & ~grow
     D = torch.where(grow, pd_grow, cd)
     # where each seat pixel lands in the real camera
@@ -186,9 +206,24 @@ for i, f in enumerate(frames):
     # seat says background but the camera sees the player there -> the camera's view of that spot is blocked: use the plate
     hidden |= (~grow) & smk
     col = sample(src, u, v)
-    col = torch.where(hidden[..., None], sample(PLATE, u, v), col)
-    model = (crgb.clamp(0, 1) * 255)
-    col = torch.where(inside[..., None], col, model)
+    if args.scene == "footage":
+        col = torch.where(hidden[..., None], sample(PLATE, u, v), col)
+        model = (crgb.clamp(0, 1) * 255)
+        col = torch.where(inside[..., None], col, model)
+        layer = None
+    else:
+        # the real silhouette: this camera's player mask, sampled where each seat pixel lands
+        mk = cv2.imread(str(ROOT / "play1_full" / args.masks / args.src / f"{f:06d}.png"), 0)
+        mk = torch.from_numpy(cv2.resize(mk, (Ws // DS, Hs // DS), interpolation=cv2.INTER_AREA)).to(DEV).float() / 255
+        alpha = sample(mk[..., None], u / DS, v / DS)[..., 0] * (grow & inside & (~sky)).float()
+        # player pixels hidden in this camera (self-occlusion) keep the real silhouette but take the model's colour
+        pl_hidden = grow & (z > dm * 1.03 + 0.12)
+        pcol = torch.where(pl_hidden[..., None], (prgb_t.clamp(0, 1) * 255) * gain + off * 255, col)
+        alpha = torch.maximum(alpha, (pa > 0.5).float() * (~inside).float())       # outside the frame: model player
+        pcol = torch.where(inside[..., None], pcol, (prgb_t.clamp(0, 1) * 255) * gain + off * 255)
+        bg = torch.where((sky & inside)[..., None], col, crgb_m)     # no court model there (open sky): real sky, moved at infinity
+        col = pcol * alpha[..., None] + bg * (1 - alpha[..., None])
+        layer = alpha
     img = col.clamp(0, 255).byte().cpu().numpy()
     x0 = int(round(tx[i] - cw / 2)); y0 = int(round(ty[i] - ch / 2))
     crop = img[y0:y0 + ch, x0:x0 + cw]
@@ -198,7 +233,13 @@ for i, f in enumerate(frames):
     pz = pd[pa > 0.5]
     if len(pz):
         stats["err_px"].append(float((Kt[0, 0] * base * 0.05 / pz.median() ** 2)))
-    stats["from_plate"].append(float((hidden & inside).float().mean())); stats["from_model"].append(float((~inside).float().mean()))
+    if layer is None:
+        stats["from_plate"].append(float((hidden & inside).float().mean())); stats["from_model"].append(float((~inside).float().mean()))
+    else:
+        pm_ = layer > 0.5; npx = max(1, int(pm_.sum()))
+        stats["from_plate"].append(0.0)
+        stats["from_model"].append(float((~pm_).float().mean()))                      # scene share (court model)
+        stats.setdefault("player_from_footage", []).append(float((pm_ & inside & ~pl_hidden).sum()) / npx)
     if args.holdout:
         real = blur_people(load(args.holdout, f), f, hboxes)[:, :, ::-1]
         rcrop = np.ascontiguousarray(real[y0:y0 + ch, x0:x0 + cw])
@@ -212,6 +253,8 @@ for i, f in enumerate(frames):
             wcmp.append_data(np.ascontiguousarray(np.hstack([half(crop), half(rcrop)])))
     if f % 30 == 0:
         print(f"  f{f}: from footage {100 * (1 - stats['from_plate'][-1] - stats['from_model'][-1]):.1f}%, "
+              + (f"player pixels real {100 * stats['player_from_footage'][-1]:.1f}%, " if layer is not None else "")
+              + 
               f"from plate {100 * stats['from_plate'][-1]:.2f}%, from model {100 * stats['from_model'][-1]:.2f}%"
               + (f", PSNR {stats['psnr'][-1]:.1f} dB" if args.holdout else ""), flush=True)
 writer.close()
@@ -220,7 +263,9 @@ summary = {"name": args.name, "src": args.src, "holdout": args.holdout, "shift_m
            "distance_m": round(base, 3), "crop": [cw, ch],
            "err_px_median": round(float(np.median(stats["err_px"])), 2) if stats["err_px"] else None,
            "pct_from_footage": round(100 * (1 - np.mean(stats["from_plate"]) - np.mean(stats["from_model"])), 2),
-           "pct_from_plate": round(100 * float(np.mean(stats["from_plate"])), 2), "pct_from_model": round(100 * float(np.mean(stats["from_model"])), 2)}
+           "pct_from_plate": round(100 * float(np.mean(stats["from_plate"])), 2), "pct_from_model": round(100 * float(np.mean(stats["from_model"])), 2),
+           "scene": args.scene,
+           "pct_player_pixels_real": round(100 * float(np.mean(stats["player_from_footage"])), 2) if stats.get("player_from_footage") else None}
 if args.holdout:
     summary.update(psnr=round(float(np.mean(stats["psnr"])), 2), ssim=round(float(np.mean(stats["ssim"])), 4),
                    psnr_player=round(float(np.mean(stats["psnr_player"])), 2) if stats["psnr_player"] else None)

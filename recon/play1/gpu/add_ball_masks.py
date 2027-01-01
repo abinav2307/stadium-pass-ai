@@ -26,6 +26,9 @@ ap.add_argument("--player", default="player_v8", help="trained player whose ball
 ap.add_argument("--toff", default="time_offsets_v10.json")
 ap.add_argument("--grow", type=int, default=4, help="px added around the rendered ball")
 ap.add_argument("--min-alpha", type=float, default=0.3)
+ap.add_argument("--track", default="", help="3D ball track (.npy, F x 3); if given, a disc at the tracked ball is used "
+                "instead of an earlier player's ball, and frames with no known position add nothing")
+ap.add_argument("--ball-radius", type=float, default=0.119)
 args = ap.parse_args()
 
 NB = 600
@@ -37,6 +40,7 @@ rc = json.load(open(ROOT / "cameras_full.json"))["cameras"]
 names = sorted(p.name for p in SRC.iterdir() if p.is_dir())
 tp = OUT / "body" / args.toff
 toff = json.load(open(tp)) if tp.exists() else {}
+TRACK = np.load(args.track) if args.track else None
 kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * args.grow + 1,) * 2)
 
 def ball(t):
@@ -56,12 +60,22 @@ for n in names:
     for mp in sorted((SRC / n).glob("*.png")):
         f = int(mp.stem)
         m = cv2.imread(str(mp), 0) > 127
-        g = ball(f + float(toff.get(n, 0.0)))
-        _, al, _ = rasterization(**{k: v.float() for k, v in g.items()}, viewmats=V[None], Ks=K[None],
-                                 width=W // DS, height=H // DS, sh_degree=0, render_mode="RGB", packed=False,
-                                 near_plane=0.2)
-        b = (al[0, ..., 0] > args.min_alpha).cpu().numpy().astype(np.uint8)
-        b = cv2.dilate(cv2.resize(b, (W, H), interpolation=cv2.INTER_NEAREST), kern) > 0
+        if TRACK is not None:
+            b = np.zeros((H, W), np.uint8)
+            X = TRACK[f]
+            if not np.isnan(X[0]):
+                x = np.array(c["K"], float) @ (np.array(c["cam_from_court"], float) @ np.append(X, 1.0))
+                if x[2] > 0.1:
+                    r = c["K"][0][0] * args.ball_radius / x[2] + args.grow
+                    cv2.circle(b, (int(round(x[0] / x[2])), int(round(x[1] / x[2]))), int(round(r)), 1, -1)
+            b = b > 0
+        else:
+            g = ball(f + float(toff.get(n, 0.0)))
+            _, al, _ = rasterization(**{k: v.float() for k, v in g.items()}, viewmats=V[None], Ks=K[None],
+                                     width=W // DS, height=H // DS, sh_degree=0, render_mode="RGB", packed=False,
+                                     near_plane=0.2)
+            b = (al[0, ..., 0] > args.min_alpha).cpu().numpy().astype(np.uint8)
+            b = cv2.dilate(cv2.resize(b, (W, H), interpolation=cv2.INTER_NEAREST), kern) > 0
         stats["frames"] += 1
         if b.any():
             stats["with_ball"] += 1

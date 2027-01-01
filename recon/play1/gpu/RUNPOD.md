@@ -48,8 +48,11 @@ Seats are in `seats.json`. Videos land in `out/renders/`.
 ## 10. v11: keep the ball in the masks, retrain on the v10 pose
     nohup bash run_v11.sh > run_v11.log 2>&1 &
 
-## 11. Tiers: Tier 1 views, hold-out test, raised views, Tier 2 seats
-    SP_PLAYER=player_v11 SP_MASKS=masks_sam2v11 nohup bash run_tiers.sh > run_tiers.log 2>&1 &
+## 11. v12: ball tracked on every frame, retrain
+    nohup bash run_v12.sh > run_v12.log 2>&1 &     # /workspace/results_balltrack.tar appears after ~15 min for checking
+
+## 12. Tiers: Tier 1 views, hold-out test, raised views, Tier 2 seats (defaults: player_v12, masks_sam2v12)
+    nohup bash run_tiers.sh > run_tiers.log 2>&1 &
 Tier 0 (re-framing one camera) runs on the laptop: `python local/tier0_seat.py cam04 seat_cam04.mp4`.
 
 Always start long runs with `nohup ... &` so a dropped web terminal doesn't stop them; follow with `tail -f <log>`.
