@@ -87,6 +87,14 @@ W, H, SS = args.width, args.height, args.ss
 
 court = torch.load(OUT / "court.pt"); sh = int(court["sh_degree"])
 _craw = {k: court[k].to(DEV) for k in ("means", "scales", "quats", "opacities", "sh0", "shN")}
+if os.environ.get("SP_CLEAN_COURT"):
+    # remove floaters that show from raised seats (same rule as tier1.py --scene model): Gaussians floating over the
+    # playing area (the hoop kept), very large ones, and large faint ones
+    _m, _sc, _op = _craw["means"], torch.exp(_craw["scales"]).max(-1).values, torch.sigmoid(_craw["opacities"]).flatten()
+    _vol = (_m[:, 0].abs() < 10.4) & (_m[:, 1].abs() < 6.6) & (_m[:, 2] > 0.12) & (_m[:, 2] < 3.4) & ~((_m[:, 0] > 8.2) & (_m[:, 1].abs() < 1.4))
+    _drop = _vol | (_sc > 1.2) | ((_op < 0.35) & (_sc > 0.4))
+    _craw = {k: v[~_drop] for k, v in _craw.items()}
+    print(f"court cleaned: removed {int(_drop.sum()):,} Gaussians", flush=True)
 _netinfo = OUT / "net_dyn" / "court_keep.pt"
 _net_rest = None; _sim = None
 if args.net == "sim" and (OUT / "net" / "net_frames.npz").exists():
@@ -183,7 +191,7 @@ def player(f):
 
 def render(g, V, K, w, h, sh_degree, mode="classic"):
     out, alpha, _ = rasterization(**g, viewmats=V[None], Ks=K[None], width=w, height=h, sh_degree=sh_degree,
-                                  render_mode="RGB+ED", packed=False, near_plane=0.3, rasterize_mode=mode)
+                                  render_mode="RGB+ED", packed=False, near_plane=float(os.environ.get("SP_NEAR", "0.3")), rasterize_mode=mode)
     return out[0, ..., :3], out[0, ..., 3], alpha[0, ..., 0]
 
 
@@ -382,7 +390,7 @@ def draw(f, V, K, cache_key=None):
             nxt = player_raw_at(min(f + 1, args.last)); disp = nxt["means"] - praw["means"]
             g2 = dict(pg); g2["colors"] = disp
             out, al, _ = rasterization(**g2, viewmats=V[None], Ks=K[None], width=w, height=h, sh_degree=None,
-                                       render_mode="RGB", packed=False, near_plane=0.3, rasterize_mode="antialiased")
+                                       render_mode="RGB", packed=False, near_plane=float(os.environ.get("SP_NEAR", "0.3")), rasterize_mode="antialiased")
             vel = out[0] / al[0].clamp(min=1e-3)
         rgb = colour_from_cameras(f, V, K, rgb, dep, a, vel)
         body = praw["means"][:-NB]; wts = torch.sigmoid(praw["opacities"][:-NB])

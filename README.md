@@ -8,7 +8,7 @@ The approach is **real footage first**. Every seat is served by the cheapest met
 | Tier | What the seat gets | Where the pixels come from |
 | --- | --- | --- |
 | 0 | One camera's footage, re-framed | Real footage |
-| 1 | One camera's footage moved to a nearby seat using depth | Real footage; geometry from the 3D model |
+| 1 | One camera's player pixels moved to a nearby seat using depth | Player from real footage; court from the 3D model |
 | 2 | The 3D reconstruction, coloured from the best nearby camera | Real footage projected onto the model |
 | 3 | The model's own colours, or labelled AI fill where no camera saw | Model / generative (labelled "AI-enhanced") |
 
@@ -48,9 +48,10 @@ A seat qualifies for Tier 1 when the move from the nearest camera stays within a
   court; Play 1 is 285 frames. Cameras are synced by sound to within 2–12 ms and calibrated to 0.62 px.
 - **Court:** a Gaussian splat trained with gsplat, 26–32 dB PSNR against the real cameras.
 - **Player:** an MHR body with 148,096 Gaussians bound to it, pose refined per 24-frame chunk, trained on
-  SAM 2.1 masks (v10/v11), coloured from the single best real camera at render time.
-- **Tiers:** Tier 0 clips for five camera seats; Tier 1 with a hold-out test against a real camera; Tier 2
-  seats on both sides and behind the basket.
+  SAM 2.1 masks, coloured from the single best real camera at render time (v12).
+- **Ball:** tracked in 3D on every frame from the cameras, so it follows the real dribble and shot.
+- **Tiers:** Tier 0 clips for five camera seats; Tier 1 moves one camera's real player pixels and draws the
+  court from the model, with a hold-out test against a real camera; Tier 2 seats on both sides and behind the basket.
 
 ## Seat coverage on this rig
 
